@@ -11,7 +11,6 @@
  * - Timestamps formatted consistently for both Firestore Timestamps and ISO strings
  */
 
-import PropTypes from 'prop-types';
 import { getStatusTimeline, BOOKING_STATUS, parseBookingDate } from '../utils/statusTransitions';
 
 /* ─────────────────────────────────────────────────────────────
@@ -195,13 +194,11 @@ export default function TripTimeline({ booking }) {
           const time = resolveStepTime(step.status, booking);
 
           let dotColor = 'rgba(255,255,255,0.1)';
-          let lineColor = 'rgba(255,255,255,0.06)';
           let titleColor = 'rgba(255,255,255,0.3)';
           let timeColor = 'rgba(255,255,255,0.2)';
 
           if (step.completed && !step.terminated) {
             dotColor = '#22c55e';
-            lineColor = 'rgba(34,197,94,0.3)';
             titleColor = 'rgba(255,255,255,0.7)';
             timeColor = 'rgba(255,255,255,0.4)';
           } else if (step.completed && step.terminated) {
@@ -211,7 +208,6 @@ export default function TripTimeline({ booking }) {
             timeColor = 'rgba(255,255,255,0.25)';
           } else if (step.current && !step.terminated) {
             dotColor = '#8b5cf6';
-            lineColor = 'rgba(139,92,246,0.2)';
             titleColor = '#fff';
             timeColor = 'rgba(255,255,255,0.5)';
           } else if (step.current && step.terminated) {
@@ -344,24 +340,3 @@ export default function TripTimeline({ booking }) {
     </div>
   );
 }
-
-const timestampProp = PropTypes.oneOfType([
-  PropTypes.string,
-  PropTypes.instanceOf(Date),
-  PropTypes.object, // Firestore Timestamp (has a toDate() method) — see parseBookingDate
-]);
-
-TripTimeline.propTypes = {
-  booking: PropTypes.shape({
-    status: PropTypes.string,
-    createdAt: timestampProp,
-    confirmedAt: timestampProp,
-    pickupDate: timestampProp,
-    pickupConfirmedAt: timestampProp,
-    dropoffDate: timestampProp,
-    completedAt: timestampProp,
-    cancelReason: PropTypes.string,
-    onHoldReason: PropTypes.string,
-    penaltyAmount: PropTypes.number,
-  }),
-};

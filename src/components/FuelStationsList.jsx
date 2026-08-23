@@ -1,5 +1,4 @@
 import { useState, useEffect, useRef } from 'react';
-import PropTypes from 'prop-types';
 import { API_KEYS } from '../utils/apiConfig';
 
 const PLACES_API = '/maps-api/v1/places:searchText';
@@ -130,8 +129,6 @@ export default function FuelStationsList({ pickup, dropoff, onSelectStation }) {
   const [expanded,    setExpanded]    = useState(null);   // expanded card id
   const containerRef = useRef(null);
 
-  useEffect(() => { load(); }, [pickup, dropoff]);
-
   // ✅ FIX: Click-outside collapses expanded card
   useEffect(() => {
     function handleOutsideClick(e) {
@@ -200,6 +197,11 @@ export default function FuelStationsList({ pickup, dropoff, onSelectStation }) {
     }
     setLoading(false);
   }
+
+  useEffect(() => {
+    const timer = setTimeout(() => load(), 0);
+    return () => clearTimeout(timer);
+  }, [pickup, dropoff]);
 
   const filtered = [...stations]
     .filter(s => filter === 'open' ? s.open === true : true)
@@ -416,9 +418,3 @@ const actionBtn = color => ({
   borderRadius: '8px', color, fontSize: '11px', fontWeight: '700',
   textDecoration: 'none', fontFamily: 'Quicksand,sans-serif', cursor: 'pointer',
 });
-
-FuelStationsList.propTypes = {
-  pickup: PropTypes.string,
-  dropoff: PropTypes.string,
-  onSelectStation: PropTypes.func,
-};
