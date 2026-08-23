@@ -8,6 +8,7 @@ import {
   cancelAssistanceRequest,
 } from '../../utils/assistanceService';
 import ServiceStatus from './ServiceStatus';
+import { renderIcon } from '../../utils/iconRenderer';
 
 /**
  * AssistanceRequest.jsx — Production Grade
@@ -319,7 +320,9 @@ export default function AssistanceRequest({ booking }) {
           textAlign: 'center',
           marginBottom: '14px',
         }}>
-          <div style={{ fontSize: '46px', marginBottom: '8px', lineHeight: 1 }}>{service.icon}</div>
+          <div style={{ marginBottom: '8px', lineHeight: 1 }}>
+            {renderIcon(service.icon, 46, service.color)}
+          </div>
           <h3 style={{ color: '#fff', margin: '0 0 4px', fontSize: '17px', fontWeight: '800', fontFamily: 'Quicksand, sans-serif' }}>
             {service.name}
           </h3>
@@ -412,7 +415,7 @@ export default function AssistanceRequest({ booking }) {
               background: `${service.color}14`, border: `1px solid ${service.color}28`,
               display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '22px',
             }}>
-              {service.icon}
+              {renderIcon(service.icon, 22, service.color)}
             </div>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ color: '#fff', fontSize: '13px', fontWeight: '700', fontFamily: 'Quicksand, sans-serif' }}>

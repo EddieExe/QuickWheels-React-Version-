@@ -247,7 +247,7 @@ Use the exact attraction names as keys. Keep every string under 100 characters.`
 }
 
 // ── Main component ─────────────────────────────────────────
-export default function AttractionsNearby({ pickup, dropoff, location }) {
+export default function AttractionsNearby({ pickup, dropoff, location, onRouteSelect }) {
   const [attractions, setAttractions] = useState([]);
   const [aiContext, setAiContext] = useState(null);
   const [cityName, setCityName] = useState("");
@@ -622,6 +622,7 @@ export default function AttractionsNearby({ pickup, dropoff, location }) {
                 ctx={ctx}
                 loadingContext={loadingContext}
                 isExpanded={isExpanded}
+                onRouteSelect={onRouteSelect}
                 onToggleExpand={() =>
                   setExpandedId(isExpanded ? null : attr.id)
                 }
@@ -641,6 +642,7 @@ function AttractionCard({
   loadingContext,
   isExpanded,
   onToggleExpand,
+  onRouteSelect,
 }) {
   const [imgError, setImgError] = useState(false);
 
@@ -879,10 +881,9 @@ function AttractionCard({
 
         {/* Action buttons */}
         <div style={{ display: "flex", gap: "6px", marginTop: "4px" }}>
-          <a
-            href={attr.directionsUrl}
-            target="_blank"
-            rel="noopener noreferrer"
+          <button
+            type="button"
+            onClick={() => onRouteSelect?.(attr)}
             style={{
               flex: 1,
               padding: "7px 0",
@@ -893,7 +894,7 @@ function AttractionCard({
               fontSize: "11px",
               fontWeight: "700",
               textAlign: "center",
-              textDecoration: "none",
+              cursor: "pointer",
               fontFamily: "Quicksand, sans-serif",
               display: "flex",
               alignItems: "center",
@@ -902,7 +903,7 @@ function AttractionCard({
             }}
           >
             🧭 Route
-          </a>
+          </button>
 
           <a
             href={attr.mapsUrl}

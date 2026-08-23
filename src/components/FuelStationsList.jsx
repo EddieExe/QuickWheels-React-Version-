@@ -1,7 +1,8 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import PropTypes from 'prop-types';
 import { API_KEYS } from '../utils/apiConfig';
 
-const PLACES_API = 'https://places.googleapis.com/v1/places:searchText';
+const PLACES_API = '/maps-api/v1/places:searchText';
 const FIELD_MASK = [
   'places.id', 'places.displayName', 'places.formattedAddress',
   'places.location', 'places.rating', 'places.userRatingCount',
@@ -40,22 +41,6 @@ function haversine(lat1, lng1, lat2, lng2) {
   return (R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))).toFixed(1);
 }
 
-function estimateFuelPrices(address = '') {
-  const a = address.toLowerCase();
-  if (a.includes('goa'))                                    return { petrol: 102.5, diesel: 90.1 };
-  if (a.includes('delhi'))                                  return { petrol: 96.7,  diesel: 89.6 };
-  if (a.includes('karnataka') || a.includes('bangalore'))  return { petrol: 101.9, diesel: 87.9 };
-  if (a.includes('tamil')    || a.includes('chennai'))     return { petrol: 102.6, diesel: 94.3 };
-  if (a.includes('hyderabad')|| a.includes('telangana'))   return { petrol: 109.6, diesel: 97.2 };
-  if (a.includes('kolkata')  || a.includes('bengal'))      return { petrol: 106.0, diesel: 92.8 };
-  if (a.includes('rajasthan')|| a.includes('jaipur'))      return { petrol: 108.5, diesel: 93.7 };
-  if (a.includes('gujarat')  || a.includes('ahmedabad'))   return { petrol: 96.6,  diesel: 92.4 };
-  if (a.includes('punjab')   || a.includes('chandigarh'))  return { petrol: 99.5,  diesel: 86.7 };
-  if (a.includes('maharashtra') || a.includes('mumbai') || a.includes('pune') || a.includes('nashik'))
-                                                            return { petrol: 104.2, diesel: 90.3 };
-  return { petrol: 104.5, diesel: 89.7 };
-}
-
 function extractAmenities(types = []) {
   const map = {
     restaurant: '🍽️ Food', cafe: '☕ Café', car_wash: '🚿 Car Wash',
@@ -77,7 +62,7 @@ function inferBrand(name = '') {
 
 async function geocodeREST(address, apiKey) {
   const res = await fetch(
-    `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(address)}&key=${apiKey}`
+    `/maps-geocode/maps/api/geocode/json?address=${encodeURIComponent(address)}&key=${apiKey}`
   );
   const data = await res.json();
   if (!data.results?.length) throw new Error('Geocode failed');
@@ -123,10 +108,9 @@ function formatStation(place, searchLat, searchLng, userLat, userLng, apiKey) {
     businessStatus: place.businessStatus || 'OPERATIONAL',
     lat, lng, dist,
     brand:         inferBrand(name),
-    prices:        estimateFuelPrices(place.formattedAddress || ''),
     amenities:     extractAmenities(place.types || []),
     photoUrl:      photoName
-      ? `https://places.googleapis.com/v1/${photoName}/media?maxWidthPx=400&key=${apiKey}`
+      ? `/maps-api/v1/${photoName}/media?maxWidthPx=400&key=${apiKey}`
       : null,
     // ✅ FIX: pass user's GPS coords so the route starts from their real location
     directionsUrl: buildDirectionsUrl(lat, lng, place.id, userLat, userLng),
@@ -219,7 +203,7 @@ export default function FuelStationsList({ pickup, dropoff, onSelectStation }) {
 
   const filtered = [...stations]
     .filter(s => filter === 'open' ? s.open === true : true)
-    .sort((a, b) => filter === 'cheapest' ? a.prices.petrol - b.prices.petrol : a.dist - b.dist);
+    .sort((a, b) => a.dist - b.dist);
 
   if (loading) return (
     <div style={{ padding: '24px', textAlign: 'center' }}>
@@ -262,7 +246,6 @@ export default function FuelStationsList({ pickup, dropoff, onSelectStation }) {
         {[
           { key: 'all',      label: `All (${stations.length})` },
           { key: 'open',     label: '🟢 Open Now' },
-          { key: 'cheapest', label: '💰 Cheapest' },
         ].map(({ key, label }) => (
           <button key={key} onClick={() => setFilter(key)} style={{
             padding: '4px 12px', borderRadius: '20px', cursor: 'pointer',
@@ -326,22 +309,18 @@ export default function FuelStationsList({ pickup, dropoff, onSelectStation }) {
                     </div>
                   </div>
 
-                  {/* ✅ FIX: Route button now opens Maps navigation FROM user's current GPS location */}
-                  <a
-                    href={station.directionsUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={e => e.stopPropagation()}
-                    title={userCoords ? 'Navigate from your current location' : 'Open in Google Maps'}
-                    style={{ marginLeft: '8px', padding: '7px 11px', borderRadius: '8px', flexShrink: 0, background: 'linear-gradient(120deg,#0400ff,#4ce3f7)', color: '#fff', fontSize: '10px', fontWeight: '700', textDecoration: 'none', whiteSpace: 'nowrap', fontFamily: 'Quicksand,sans-serif', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                  <button
+                    type="button"
+                    onClick={e => { e.stopPropagation(); onSelectStation?.(station); }}
+                    title="Show this route on the dashboard map"
+                    style={{ marginLeft: '8px', padding: '7px 11px', borderRadius: '8px', border: 'none', flexShrink: 0, background: 'linear-gradient(120deg,#0400ff,#4ce3f7)', color: '#fff', fontSize: '10px', fontWeight: '700', whiteSpace: 'nowrap', fontFamily: 'Quicksand,sans-serif', display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}>
                     🧭 Route
-                  </a>
+                  </button>
                 </div>
 
-                {/* Fuel prices */}
+                {/* Google Places does not provide station-level fuel prices. */}
                 <div style={{ display: 'flex', gap: '12px', marginTop: '8px', padding: '6px 10px', background: 'rgba(0,0,0,0.2)', borderRadius: '8px' }}>
-                  <PriceTag label="Petrol" value={`₹${station.prices.petrol}/L`} />
-                  <PriceTag label="Diesel" value={`₹${station.prices.diesel}/L`} />
+                  <PriceTag label="Fuel price" value="Confirm at station" color="#f59e0b" />
                   <PriceTag label="Open" value={station.open === true ? '✅ Yes' : station.open === false ? '❌ No' : '—'} color={station.open ? '#22c55e' : station.open === false ? '#ef4444' : undefined} />
                 </div>
 
@@ -380,8 +359,8 @@ export default function FuelStationsList({ pickup, dropoff, onSelectStation }) {
                     {/* Action buttons */}
                     <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                       {/* ✅ FIX: Route button inside expanded panel also uses GPS-based URL */}
-                      <a href={station.directionsUrl} target="_blank" rel="noopener noreferrer"
-                        style={actionBtn('#4ce3f7')}>🧭 Navigate Here</a>
+                      <button type="button" onClick={() => onSelectStation?.(station)}
+                        style={actionBtn('#4ce3f7')}>🧭 Navigate Here</button>
                       {station.phone && (
                         <a href={`tel:${station.phone}`} style={actionBtn('#22c55e')}>📞 Call</a>
                       )}
@@ -437,3 +416,9 @@ const actionBtn = color => ({
   borderRadius: '8px', color, fontSize: '11px', fontWeight: '700',
   textDecoration: 'none', fontFamily: 'Quicksand,sans-serif', cursor: 'pointer',
 });
+
+FuelStationsList.propTypes = {
+  pickup: PropTypes.string,
+  dropoff: PropTypes.string,
+  onSelectStation: PropTypes.func,
+};

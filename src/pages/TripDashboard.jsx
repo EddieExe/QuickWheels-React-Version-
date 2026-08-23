@@ -18,7 +18,59 @@ import NotificationCenter from "../components/notifications/NotificationCenter";
 import ThemeToggle from "../components/ThemeToggle";
 import FuelStationsList from "../components/FuelStationsList";
 import ServiceCentersList from "../components/ServiceCentersList";
+import ColorSpots from "../components/ColorSpots";
+import "../styles/home.css";
+import "../styles/header.css";
 import "../styles/tripDashboard.css";
+
+// ─── Fancy button (same as DealerDashboard.jsx) ────────────
+function FancyButtonFx() {
+  return (
+    <>
+      <span className="qw_fancy_btn_fold"></span>
+      <div className="qw_fancy_btn_points">
+        {Array.from({ length: 10 }).map((_, i) => (
+          <i key={i} className="qw_fancy_btn_point"></i>
+        ))}
+      </div>
+    </>
+  );
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Icon set — feather-style inline SVGs (no emoji, matches the
+   admin dashboard's icon convention)
+   ───────────────────────────────────────────────────────────── */
+
+const ICONS = {
+  timeline: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>,
+  weather: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/><circle cx="12" cy="12" r="4"/></svg>,
+  fuel: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><line x1="3" y1="22" x2="15" y2="22"/><line x1="4" y1="9" x2="14" y2="9"/><path d="M4 22V4a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v18"/><path d="M14 9h2a2 2 0 0 1 2 2v5a1.5 1.5 0 0 0 3 0V7l-3-3"/></svg>,
+  service: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>,
+  extension: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="12" y1="14" x2="12" y2="18"/><line x1="10" y1="16" x2="14" y2="16"/></svg>,
+  toll: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M4 20 9 4h1l-2 16"/><path d="M20 20 15 4h-1l2 16"/><line x1="6.5" y1="12" x2="9.5" y2="12"/><line x1="14.5" y1="12" x2="17.5" y2="12"/></svg>,
+  documents: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/></svg>,
+  assistance: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4"/><line x1="4.93" y1="4.93" x2="9.17" y2="9.17"/><line x1="14.83" y1="14.83" x2="19.07" y2="19.07"/><line x1="14.83" y1="9.17" x2="19.07" y2="4.93"/><line x1="14.83" y1="9.17" x2="18.36" y2="5.64"/><line x1="4.93" y1="19.07" x2="9.17" y2="14.83"/></svg>,
+  emergency: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>,
+  attractions: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>,
+  car: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M5 17h14M5 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0zm14 0a2 2 0 1 0 4 0 2 2 0 0 0-4 0zM3 17V9.5a2 2 0 0 1 .6-1.43l1.9-1.86A3 3 0 0 1 7.6 5.3h8.8a3 3 0 0 1 2.1.9l1.9 1.87A2 2 0 0 1 21 9.5V17"/><path d="M3 12h18"/></svg>,
+  shield: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>,
+  file: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>,
+  checkCircle: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>,
+  star: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>,
+  clipboard: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/></svg>,
+  play: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>,
+  close: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>,
+  back: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6"/></svg>,
+  home: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>,
+  bell: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>,
+  user: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>,
+  chevronRight: <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6"/></svg>,
+  arrowRight: <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>,
+  carBig: <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M5 17h14M5 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0zm14 0a2 2 0 1 0 4 0 2 2 0 0 0-4 0zM3 17V9.5a2 2 0 0 1 .6-1.43l1.9-1.86A3 3 0 0 1 7.6 5.3h8.8a3 3 0 0 1 2.1.9l1.9 1.87A2 2 0 0 1 21 9.5V17"/><path d="M3 12h18"/></svg>,
+  navigation: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg>,
+  map: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/></svg>,
+};
 
 /* ─────────────────────────────────────────────────────────────
    Section registry
@@ -27,35 +79,35 @@ import "../styles/tripDashboard.css";
 const SECTIONS = [
   {
     id: "timeline",
-    icon: "📋",
+    icon: ICONS.timeline,
     label: "Trip Timeline",
     accent: "#6366f1",
     render: ({ b }) => <TripTimeline booking={b} />,
   },
   {
     id: "weather",
-    icon: "🌤️",
+    icon: ICONS.weather,
     label: "Weather",
     accent: "#f59e0b",
     render: ({ b }) => <WeatherWidget location={b.pickup?.split(",")[0] || "Mumbai"} />,
   },
   {
     id: "fuel",
-    icon: "⛽",
+    icon: ICONS.fuel,
     label: "Fuel Stations En Route",
     accent: "#f97316",
-    render: ({ b }) => <FuelStationsList pickup={b.pickup} dropoff={b.dropoff} />,
+    render: ({ b, onRouteSelect }) => <FuelStationsList pickup={b.pickup} dropoff={b.dropoff} onSelectStation={onRouteSelect} />,
   },
   {
     id: "service",
-    icon: "🔧",
+    icon: ICONS.service,
     label: "Service Centers",
     accent: "#3b82f6",
-    render: ({ b }) => <ServiceCentersList pickup={b.pickup} dropoff={b.dropoff} />,
+    render: ({ b, onRouteSelect }) => <ServiceCentersList pickup={b.pickup} dropoff={b.dropoff} onSelectCenter={onRouteSelect} />,
   },
   {
     id: "extension",
-    icon: "📅",
+    icon: ICONS.extension,
     label: "Extend Trip",
     accent: "#a855f7",
     render: ({ b, close, onBookingUpdate }) => (
@@ -83,38 +135,38 @@ const SECTIONS = [
   },
   {
     id: "toll",
-    icon: "🛣️",
+    icon: ICONS.toll,
     label: "Toll Calculator",
     accent: "#eab308",
     render: ({ b }) => <TollCalculator pickup={b.pickup} dropoff={b.dropoff} />,
   },
   {
     id: "documents",
-    icon: "📄",
+    icon: ICONS.documents,
     label: "Car Documents",
     accent: "#64748b",
     render: ({ b }) => <CarDocumentsPanel booking={b} />,
   },
   {
     id: "assistance",
-    icon: "🛠️",
+    icon: ICONS.assistance,
     label: "On-Road Assistance",
     accent: "#f59e0b",
     render: ({ b }) => <AssistanceRequest booking={b} />,
   },
   {
     id: "emergency",
-    icon: "🚨",
+    icon: ICONS.emergency,
     label: "Emergency Hub",
     accent: "#ef4444",
-    render: ({ b }) => <EmergencyHub booking={b} />,
+    render: ({ b, onRouteSelect }) => <EmergencyHub booking={b} onRouteSelect={onRouteSelect} />,
   },
   {
     id: "attractions",
-    icon: "🏛️",
+    icon: ICONS.attractions,
     label: "Explore Destination",
     accent: "#06b6d4",
-    render: ({ b }) => <AttractionsNearby dropoff={b.dropoff} pickup={b.pickup} />,
+    render: ({ b, onRouteSelect }) => <AttractionsNearby dropoff={b.dropoff} pickup={b.pickup} onRouteSelect={onRouteSelect} />,
   },
 ];
 
@@ -126,39 +178,39 @@ const SECTIONS = [
 function CarDocumentsPanel({ booking: b }) {
   const rows = [
     {
-      icon: "🚘",
+      icon: ICONS.car,
       label: "Number Plate",
       value: b.carNumberPlate,
       mono: true,
       color: "#a78bfa",
     },
     {
-      icon: "🛡️",
+      icon: ICONS.shield,
       label: "Insurance",
       value: b.carInsuranceInfo?.split(" - ")[0],
       color: "rgba(255,255,255,0.65)",
     },
     {
-      icon: "📋",
+      icon: ICONS.file,
       label: "RC Book",
       value: b.carRcBook,
       mono: true,
       color: "rgba(255,255,255,0.65)",
     },
     {
-      icon: "✅",
+      icon: ICONS.checkCircle,
       label: "PUC Valid Until",
       value: b.carPucCertificate,
       color: "#4ade80",
     },
     {
-      icon: "🔧",
+      icon: ICONS.service,
       label: "Last Service",
       value: b.carLastServiceDate,
       color: "rgba(255,255,255,0.65)",
     },
     {
-      icon: "⭐",
+      icon: ICONS.star,
       label: "Safety Rating",
       value: b.carSafetyRating ? `${b.carSafetyRating} / 5` : null,
       color: "#fbbf24",
@@ -195,9 +247,13 @@ function CarDocumentsPanel({ booking: b }) {
               fontSize: 11,
               fontFamily: "Quicksand, sans-serif",
               fontWeight: 600,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 7,
             }}
           >
-            {icon} {label}
+            <span style={{ display: "inline-flex", color: "rgba(255,255,255,0.3)" }}>{icon}</span>
+            {label}
           </span>
           <span
             style={{
@@ -267,6 +323,8 @@ const DEMO_BOOKING = {
    TripDashboard — main component
    ───────────────────────────────────────────────────────────── */
 
+const MOBILE_VIEWS = ["nav", "map", "menu"];
+
 export default function TripDashboard() {
   const { user }                         = useAuth();
   const navigate                         = useNavigate();
@@ -275,7 +333,35 @@ export default function TripDashboard() {
   const [loading,       setLoading]      = useState(true);
   const [isDemoMode,    setIsDemoMode]   = useState(false);
   const [activeSection, setActiveSection] = useState(null);
+  const [routeTarget,   setRouteTarget]  = useState(null);
   const rightPanelRef                    = useRef(null);
+
+  // ── Mobile view switcher (Live Navigation / Live Route Map / Trip Menu) ──
+  // Defaults to "nav" per spec. Desktop (>900px) ignores this entirely —
+  // the three-column layout stays untouched, this only drives the
+  // slide track on mobile via CSS (see tripDashboard.css @900px).
+  const [mobileView, setMobileView] = useState("nav"); // 'nav' | 'map' | 'menu'
+  const touchStartXRef = useRef(null);
+
+  const handleBodyTouchStart = useCallback((e) => {
+    touchStartXRef.current = e.touches[0].clientX;
+  }, []);
+
+  const handleBodyTouchEnd = useCallback((e) => {
+    if (touchStartXRef.current == null) return;
+    const deltaX = e.changedTouches[0].clientX - touchStartXRef.current;
+    touchStartXRef.current = null;
+
+    const SWIPE_THRESHOLD = 50;
+    if (Math.abs(deltaX) < SWIPE_THRESHOLD) return;
+
+    const currentIndex = MOBILE_VIEWS.indexOf(mobileView);
+    if (deltaX < 0 && currentIndex < MOBILE_VIEWS.length - 1) {
+      setMobileView(MOBILE_VIEWS[currentIndex + 1]); // swipe left → next panel
+    } else if (deltaX > 0 && currentIndex > 0) {
+      setMobileView(MOBILE_VIEWS[currentIndex - 1]); // swipe right → previous panel
+    }
+  }, [mobileView]);
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
@@ -285,15 +371,6 @@ export default function TripDashboard() {
     };
   }, []);
 
-  /* ── Data loading ── */
-
-  useEffect(() => {
-    const p = new URLSearchParams(window.location.search);
-    if (p.get("demo") === "true") enableDemoMode();
-    else if (bookingId)           loadBooking();
-    else                          loadActiveBooking();
-  }, [bookingId, user]);
-
   /* Scroll right panel to top when switching sections */
   useEffect(() => {
     if (rightPanelRef.current) {
@@ -301,7 +378,7 @@ export default function TripDashboard() {
     }
   }, [activeSection]);
 
-  async function loadBooking() {
+  const loadBooking = useCallback(async () => {
     setLoading(true);
     try {
       const snap = await getDoc(doc(db, "bookings", bookingId));
@@ -311,9 +388,9 @@ export default function TripDashboard() {
     } finally {
       setLoading(false);
     }
-  }
+  }, [bookingId]);
 
-  async function loadActiveBooking() {
+  const loadActiveBooking = useCallback(async () => {
     setLoading(true);
     setBooking(null);
     if (!user) {
@@ -354,7 +431,7 @@ export default function TripDashboard() {
     } finally {
       setLoading(false);
     }
-  }
+  }, [user]);
 
   const enableDemoMode = useCallback(() => {
     setIsDemoMode(true);
@@ -362,12 +439,21 @@ export default function TripDashboard() {
     setLoading(false);
   }, []);
 
+  /* ── Data loading ── */
+
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    if (p.get("demo") === "true") enableDemoMode();
+    else if (bookingId)           loadBooking();
+    else                          loadActiveBooking();
+  }, [bookingId, enableDemoMode, loadActiveBooking, loadBooking]);
+
   const exitDemoMode = useCallback(() => {
     setIsDemoMode(false);
     setBooking(null);
     setActiveSection(null);
     loadActiveBooking();
-  }, []);
+  }, [loadActiveBooking]);
 
   const closeSection = useCallback(() => setActiveSection(null), []);
 
@@ -377,6 +463,11 @@ export default function TripDashboard() {
   if (loading) {
     return (
       <div className="tdb-loading-root">
+        <div className="tdb-stars" aria-hidden="true">
+          <span className="tdb-star-layer tdb-star-layer-a"></span>
+          <span className="tdb-star-layer tdb-star-layer-b"></span>
+          <span className="tdb-star-layer tdb-star-layer-c"></span>
+        </div>
         <div className="tdb-loading-inner">
           <div className="tdb-spinner" />
           <p className="tdb-spinner-text">Loading trip dashboard…</p>
@@ -391,7 +482,13 @@ export default function TripDashboard() {
   if (!booking) {
     return (
       <div className="tdb-empty-root">
-        <div className="tdb-empty-icon">🚗</div>
+        <div className="tdb-stars" aria-hidden="true">
+          <span className="tdb-star-layer tdb-star-layer-a"></span>
+          <span className="tdb-star-layer tdb-star-layer-b"></span>
+          <span className="tdb-star-layer tdb-star-layer-c"></span>
+        </div>
+        <ColorSpots density="sparse" />
+        <div className="tdb-empty-icon">{ICONS.carBig}</div>
         <h2 className="tdb-empty-title">No Active Trip</h2>
         <p className="tdb-empty-sub">
           No ongoing trips found. Start a booking from your profile, or preview
@@ -402,10 +499,10 @@ export default function TripDashboard() {
             className="btn-primary"
             onClick={() => navigate("/profile", { state: { tab: "bookings" } })}
           >
-            📋 My Bookings
+            {ICONS.clipboard} My Bookings
           </button>
           <button className="btn-demo" onClick={enableDemoMode}>
-            🎮 Demo Mode
+            {ICONS.play} Demo Mode
           </button>
         </div>
       </div>
@@ -418,72 +515,188 @@ export default function TripDashboard() {
   const activeSec = SECTIONS.find(s => s.id === activeSection);
   const destCity  = booking.dropoff?.split(",")[0] || "Destination";
 
+  function handleRouteSelect(place) {
+    if (!place?.lat || !place?.lng) return;
+    setRouteTarget({ lat: place.lat, lng: place.lng, name: place.name || place.address || "Selected destination" });
+  }
+
+  function handleResetRoute() {
+    setRouteTarget(null);
+  }
+
 
   /* ── Main render ── */
 
   return (
     <div className="tdb-root">
 
-      {/* ══ Ambient background glows ══ */}
-      <div className="ambient-glow glow-1" />
-      <div className="ambient-glow glow-2" />
-      <div className="ambient-glow glow-3" />
+      {/* ══ Ambient starfield + glow backdrop (matches admin) ══ */}
+      <div className="tdb-stars" aria-hidden="true">
+        <span className="tdb-star-layer tdb-star-layer-a"></span>
+        <span className="tdb-star-layer tdb-star-layer-b"></span>
+        <span className="tdb-star-layer tdb-star-layer-c"></span>
+      </div>
+      <div className="tdb-ambient-a" aria-hidden="true"></div>
+      <div className="tdb-ambient-b" aria-hidden="true"></div>
+      <div className="tdb-ambient-c" aria-hidden="true"></div>
+      <ColorSpots density="normal" />
 
       {/* ══════════════════════════════════════════
           HEADER
       ══════════════════════════════════════════ */}
-      <header className="tdb-header">
+      <header className="dnav-header">
+        <nav className="dnav-shell">
 
-        {/* — Left — */}
-        <div className="tdb-header-left">
-          <button className="tdb-back-btn" onClick={() => navigate(-1)} aria-label="Go back">
-            <span className="back-ic">‹</span>
-          </button>
+          {/* — Back + Brand + View Booking — grouped in one flex container
+              (dnav-brand) so they hug the left edge, matching how the
+              dealer header's shell only has 2 top-level children
+              (brand cluster + actions) under justify-content: space-between — */}
+          <div className="dnav-brand">
+            <button className="tnh-back-btn" onClick={() => navigate(-1)} aria-label="Go back">
+              {ICONS.back}
+            </button>
 
-          <div className="tdb-branding">
-            <h1 className="tdb-title">
-              Drive<span>HQ</span> Explorer
-            </h1>
-            <div className="tdb-sub-wrapper">
-              <span className="tdb-sub-id">#{booking.bookingId}</span>
-              <span className="tdb-sub-sep">|</span>
-              <span className="tdb-sub-model">{booking.carModel}</span>
+            <img className="dnav-logo" src="/Images/logo2.png" alt="QuickWheels" />
+
+            {isDemoMode && (
+              <div className="tdb-demo-pill">
+                <span className="pulse-dot" />
+                SIMULATION MODE
+                <button className="tdb-demo-x" onClick={exitDemoMode} aria-label="Exit demo">
+                  {ICONS.close}
+                </button>
+              </div>
+            )}
+
+            <div className={`tdb-status-badge ${booking.status}`}>
+              <div className="status-glow" />
+              {booking.status.replace(/_/g, " ")}
             </div>
           </div>
-        </div>
 
-        {/* — Right — */}
-        <div className="tdb-header-right">
-
-          {isDemoMode && (
-            <div className="tdb-demo-pill">
-              <span className="pulse-dot" />
-              SIMULATION MODE
-              <button className="tdb-demo-x" onClick={exitDemoMode} aria-label="Exit demo">
-                ✕
-              </button>
+          {/* — Actions — */}
+          <div className="dnav-actions">
+            {/* Title block — identical treatment to DealerDashboard's
+                "DEALER DASHBOARD" heading */}
+            <div
+              className="dnav-title-block"
+              style={{ fontSize: "16px", marginRight: "20px" }}
+            >
+              <p
+                className="qw_shine_heading"
+                style={{
+                  margin: 0,
+                  fontSize: "15px",
+                  fontWeight: "700",
+                  letterSpacing: "0.05em",
+                  textTransform: "uppercase",
+                }}
+              >
+                TRIP{" "}
+                <span style={{ color: "rgba(255,255,255,0.4)", fontWeight: "500" }}>
+                  DASHBOARD
+                </span>
+              </p>
             </div>
-          )}
 
-          <div className={`tdb-status-badge ${booking.status}`}>
-            <div className="status-glow" />
-            {booking.status.replace(/_/g, " ")}
-          </div>
+            {/* SOS — most useful single-tap action during a live trip.
+                Reuses the dealer header's "Pending" pill styling (dnav-pending-btn)
+                since it's the same red urgent-alert pattern already defined
+                in header.css — no new CSS introduced. */}
+            <button
+              className="dnav-pending-btn"
+              onClick={() => setActiveSection("emergency")}
+              title="Emergency assistance"
+            >
+              <span className="dnav-pending-dot" />
+              SOS
+            </button>
 
-          <div className="tdb-header-actions">
+            {/* Home + Notifications — exact same classes as DealerDashboard */}
+            <button
+              className="dnav-home-btn"
+              onClick={() => navigate("/")}
+              title="Go to Home"
+            >
+              {ICONS.home}
+            </button>
+
             <NotificationCenter />
-            <div className="action-sep" />
-            <ThemeToggle />
-          </div>
-        </div>
 
+            <button
+              className="dnav-home-btn"
+              onClick={() => navigate("/profile", { state: { tab: "bookings" } })}
+              title="View Booking"
+            >
+              {ICONS.clipboard}
+            </button>
+
+            {/* <ThemeToggle /> */}
+
+            {/* Profile button — exact same markup/classes as DealerDashboard */}
+            <button
+              className="qw_fancy_btn dnav-profile-btn"
+              onClick={() => navigate("/profile")}
+            >
+              <FancyButtonFx />
+              <span className="qw_fancy_btn_inner">
+                <svg className="qw_fancy_btn_icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                  <circle cx="12" cy="7" r="4" />
+                </svg>
+                {(user?.displayName || user?.email || "Account").trim().split(/[\s@]+/)[0]}
+              </span>
+            </button>
+
+          </div>
+        </nav>
       </header>
 
 
       {/* ══════════════════════════════════════════
+          MOBILE VIEW SWITCHER — Live Navigation / Live Route Map /
+          Trip Menu. Hidden on desktop (>900px); the 3-column layout
+          there is untouched. Defaults to Live Navigation.
+      ══════════════════════════════════════════ */}
+      <div className="tdb-mobile-tabs" role="tablist" aria-label="Trip dashboard view">
+        <button
+          className={`tdb-mtab ${mobileView === "nav" ? "active" : ""}`}
+          onClick={() => setMobileView("nav")}
+          role="tab"
+          aria-selected={mobileView === "nav"}
+        >
+          {ICONS.navigation}
+          <span>Live Navigation</span>
+        </button>
+        <button
+          className={`tdb-mtab ${mobileView === "map" ? "active" : ""}`}
+          onClick={() => setMobileView("map")}
+          role="tab"
+          aria-selected={mobileView === "map"}
+        >
+          {ICONS.map}
+          <span>Live Route Map</span>
+        </button>
+        <button
+          className={`tdb-mtab ${mobileView === "menu" ? "active" : ""}`}
+          onClick={() => setMobileView("menu")}
+          role="tab"
+          aria-selected={mobileView === "menu"}
+        >
+          {ICONS.timeline}
+          <span>Trip Menu</span>
+        </button>
+      </div>
+
+      {/* ══════════════════════════════════════════
           THREE-COLUMN BODY
       ══════════════════════════════════════════ */}
-      <div className="tdb-body">
+      <div
+        className="tdb-body"
+        data-mobile-view={mobileView}
+        onTouchStart={handleBodyTouchStart}
+        onTouchEnd={handleBodyTouchEnd}
+      >
 
         {/* ──────────────────────────────────────
             COL LEFT 25%: Live Navigation
@@ -507,7 +720,8 @@ export default function TripDashboard() {
             <RouteMap
               pickup={booking.pickup}
               dropoff={booking.dropoff}
-              progress={35}
+              routeTarget={routeTarget}
+              onResetRoute={handleResetRoute}
             />
           </div>
         </main>
@@ -525,7 +739,7 @@ export default function TripDashboard() {
               {/* Header */}
               <div className="tdb-sec-hd">
                 <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <span style={{ fontSize: 15 }}>{activeSec.icon}</span>
+                  <span style={{ display: "inline-flex", color: "rgba(255,255,255,0.55)" }}>{activeSec.icon}</span>
                   <span
                     style={{
                       color: "#fff",
@@ -545,13 +759,13 @@ export default function TripDashboard() {
                   onClick={closeSection}
                   aria-label="Close section"
                 >
-                  ✕
+                  {ICONS.close}
                 </button>
               </div>
 
               {/* Body */}
               <div className="tdb-sec-body">
-                {activeSec.render({ b: booking, close: closeSection, onBookingUpdate: setBooking })}
+                {activeSec.render({ b: booking, close: closeSection, onBookingUpdate: setBooking, onRouteSelect: handleRouteSelect })}
               </div>
 
             </div>
@@ -612,7 +826,7 @@ export default function TripDashboard() {
                       {s.id === "attractions" ? `Explore ${destCity}` : s.label}
                     </span>
                     <span className="tdb-nav-chev" style={{ color: `${s.accent}55` }}>
-                      ›
+                      {ICONS.chevronRight}
                     </span>
                   </button>
                 ))}
@@ -633,7 +847,7 @@ export default function TripDashboard() {
                         : "—"}
                     </div>
                   </div>
-                  <div className="tdb-dates-arr">→</div>
+                  <div className="tdb-dates-arr">{ICONS.arrowRight}</div>
                   <div className="tdb-date-block right">
                     <div className="tdb-date-lbl">Dropoff</div>
                     <div className="tdb-date-val">

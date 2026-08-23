@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { API_KEYS } from '../utils/apiConfig';
 
-const PLACES_API = 'https://places.googleapis.com/v1/places:searchText';
+const PLACES_API = '/maps-api/v1/places:searchText';
 const FIELD_MASK = [
   'places.id', 'places.displayName', 'places.formattedAddress',
   'places.location', 'places.rating', 'places.userRatingCount',
@@ -63,7 +63,7 @@ function inferServices(primaryType, types = []) {
 
 async function geocodeREST(address, apiKey) {
   const res = await fetch(
-    `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(address)}&key=${apiKey}`
+    `/maps-geocode/maps/api/geocode/json?address=${encodeURIComponent(address)}&key=${apiKey}`
   );
   const data = await res.json();
   if (!data.results?.length) throw new Error('Geocode failed');
@@ -108,7 +108,7 @@ function formatCenter(place, searchLat, searchLng, userLat, userLng, apiKey) {
     lat, lng, dist,
     services:       inferServices(place.primaryType, place.types || []),
     photoUrl:       photoName
-      ? `https://places.googleapis.com/v1/${photoName}/media?maxWidthPx=400&key=${apiKey}`
+      ? `/maps-api/v1/${photoName}/media?maxWidthPx=400&key=${apiKey}`
       : null,
     // ✅ FIX: GPS-aware directions URL
     directionsUrl:  buildDirectionsUrl(lat, lng, place.id, userLat, userLng),
@@ -357,10 +357,9 @@ export default function ServiceCentersList({ pickup, dropoff, onSelectCenter }) 
 
                     {/* Action buttons */}
                     <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                      {/* ✅ FIX: Route button uses GPS-aware directions URL */}
-                      <a href={center.directionsUrl} target="_blank" rel="noopener noreferrer"
-                        title={userCoords ? 'Navigate from your current location' : 'Open in Google Maps'}
-                        style={actionBtn('#4ce3f7')}>🧭 Route</a>
+                      <button type="button" onClick={() => onSelectCenter?.(center)}
+                        title="Show this route on the dashboard map"
+                        style={actionBtn('#4ce3f7')}>🧭 Route</button>
                       {center.phone && (
                         <a href={`tel:${center.phone}`} style={actionBtn('#22c55e')}>📞 Call</a>
                       )}

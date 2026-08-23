@@ -4,6 +4,38 @@ import { useState, useEffect, useRef } from "react";
 import { getUserLocation } from "../utils/locationService";
 import TollAlerts from "./TollAlerts"; // Add this import
 
+/* ─────────────────────────────────────────────────────────────
+   Icon set — feather-style inline SVGs (no emoji)
+   ───────────────────────────────────────────────────────────── */
+
+const ICONS = {
+  compass: <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>,
+  ruler: <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.4 2.4 0 0 1 0-3.4l2.6-2.6a2.4 2.4 0 0 1 3.4 0z"/><line x1="7.5" y1="10.5" x2="10.5" y2="13.5"/><line x1="10.5" y1="7.5" x2="13.5" y2="10.5"/><line x1="13.5" y1="4.5" x2="16.5" y2="7.5"/><line x1="4.5" y1="13.5" x2="7.5" y2="16.5"/></svg>,
+  clock: <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>,
+  flag: <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><line x1="4" y1="22" x2="4" y2="15"/><path d="M4 15V4a1 1 0 0 1 1-1c3 0 3 2 6 2s3-2 6-2a1 1 0 0 1 1 1v9c0 1-1 1-1 1-3 0-3-2-6-2s-3 2-6 2z"/></svg>,
+  bolt: <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>,
+  pin: <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>,
+  loader: <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"/><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"/><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"/></svg>,
+  refresh: <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>,
+  list: <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>,
+};
+
+/* Turn-by-turn maneuver icons, keyed off getStepIcon()'s return value */
+const MANEUVER_ICONS = {
+  left: <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>,
+  right: <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>,
+  "slight-left": <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><line x1="6" y1="18" x2="18" y2="6"/><polyline points="8 6 18 6 18 16"/></svg>,
+  "slight-right": <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><line x1="6" y1="6" x2="18" y2="18"/><polyline points="18 8 18 18 8 18"/></svg>,
+  straight: <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>,
+  merge: <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M6 20V10a6 6 0 0 1 6-6h6"/><polyline points="14 8 18 4 14 0"/></svg>,
+  "roundabout-left": <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="6"/><path d="M12 2v6"/><polyline points="9 5 12 2 15 5"/></svg>,
+  "roundabout-right": <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="6"/><path d="M12 2v6"/><polyline points="9 5 12 2 15 5"/></svg>,
+  "uturn-left": <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><path d="M6 6v6a4 4 0 0 0 4 4h8"/><polyline points="14 20 18 16 14 12"/></svg>,
+  "uturn-right": <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><path d="M18 6v6a4 4 0 0 1-4 4H6"/><polyline points="10 20 6 16 10 12"/></svg>,
+  ferry: <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M2 20a3 3 0 0 0 3 1 3 3 0 0 0 3-1 3 3 0 0 1 3-1 3 3 0 0 1 3 1 3 3 0 0 0 3 1 3 3 0 0 0 3-1"/><path d="M4 18 2 10h20l-2 8"/><path d="M12 10V4h4l2 6"/></svg>,
+  "ferry-train": <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="3" width="16" height="14" rx="2"/><line x1="4" y1="11" x2="20" y2="11"/><circle cx="8" cy="17" r="0.5" fill="currentColor"/><circle cx="16" cy="17" r="0.5" fill="currentColor"/><line x1="8" y1="19" x2="6" y2="22"/><line x1="16" y1="19" x2="18" y2="22"/></svg>,
+};
+
 /**
  * Live Navigation Component
  * Uses Google Maps DirectionsService (no CORS)
@@ -47,7 +79,7 @@ export default function LiveNavigation({
         window.google.maps &&
         window.google.maps.DirectionsService
       ) {
-        console.log("✅ LiveNavigation: Google Maps ready, initializing...");
+        console.log("LiveNavigation: Google Maps ready, initializing...");
         initNavigation();
         return;
       }
@@ -57,7 +89,7 @@ export default function LiveNavigation({
         setTimeout(tryInit, 500);
       } else {
         console.warn(
-          "⚠️ Google Maps not available after " + maxAttempts + " attempts",
+          "Google Maps not available after " + maxAttempts + " attempts",
         );
         handleDirectionsFallback(
           { lat: 0, lng: 0, name: pickupAddress?.split(",")[0] || "Pickup" },
@@ -72,7 +104,7 @@ export default function LiveNavigation({
 
     return () => {
       mounted = false;
-      if (watchRef.current) clearInterval(watchRef.current);
+      if (watchRef.current) navigator.geolocation.clearWatch(watchRef.current);
     };
   }, [pickupAddress, dropoffAddress]);
 
@@ -126,7 +158,7 @@ export default function LiveNavigation({
         const geocoded = await geocodeAddress(pickupAddress);
         if (geocoded) {
           originCoords = geocoded;
-          console.log("📍 Pickup geocoded:", originCoords);
+          console.log("Pickup geocoded:", originCoords);
         } else {
           console.warn("Could not geocode pickup, using name only");
         }
@@ -136,7 +168,7 @@ export default function LiveNavigation({
         const geocoded = await geocodeAddress(dropoffAddress);
         if (geocoded) {
           destCoords = geocoded;
-          console.log("📍 Dropoff geocoded:", destCoords);
+          console.log("Dropoff geocoded:", destCoords);
         } else {
           console.warn("Could not geocode dropoff, using name only");
         }
@@ -167,7 +199,7 @@ export default function LiveNavigation({
           (result, status) => {
             if (status === "OK") {
               console.log(
-                "✅ LiveNavigation: Directions fetched successfully!",
+                "LiveNavigation: Directions fetched successfully!",
               );
               const route = result.routes[0];
               const leg = route.legs[0];
@@ -186,28 +218,28 @@ export default function LiveNavigation({
                 label: "Light",
                 color: "#22c55e",
                 delay: 0,
-                icon: "🟢",
+                icon: "low",
               };
               if (delayPercent > 50)
                 trafficData = {
                   label: "Very Heavy",
                   color: "#ef4444",
                   delay: delayPercent,
-                  icon: "🔴",
+                  icon: "severe",
                 };
               else if (delayPercent > 25)
                 trafficData = {
                   label: "Heavy",
                   color: "#f97316",
                   delay: delayPercent,
-                  icon: "🟠",
+                  icon: "high",
                 };
               else if (delayPercent > 10)
                 trafficData = {
                   label: "Moderate",
                   color: "#f59e0b",
                   delay: delayPercent,
-                  icon: "🟡",
+                  icon: "moderate",
                 };
 
               setTraffic(trafficData);
@@ -324,7 +356,7 @@ export default function LiveNavigation({
       label: "Unavailable",
       color: "#94a3b8",
       delay: 0,
-      icon: "⚪",
+      icon: "unavailable",
     });
     setDirectionsData({
       distance: { km: 0, meters: 0, text: "--" },
@@ -335,7 +367,7 @@ export default function LiveNavigation({
         trafficSeconds: 0,
       },
       eta: { arrivalTime: "--", display: "--" },
-      traffic: { label: "Unavailable", color: "#94a3b8", delay: 0, icon: "⚪" },
+      traffic: { label: "Unavailable", color: "#94a3b8", delay: 0, icon: "unavailable" },
       steps: [],
       isReal: false,
     });
@@ -343,36 +375,68 @@ export default function LiveNavigation({
 
   function startLiveTracking() {
     if (isTracking) {
-      if (watchRef.current) clearInterval(watchRef.current);
+      if (watchRef.current) navigator.geolocation.clearWatch(watchRef.current);
       setIsTracking(false);
       return;
     }
 
+    if (!navigator.geolocation) {
+      console.warn("Geolocation not supported by this browser.");
+      return;
+    }
+
+    // Real GPS tracking — was previously Math.random()-based simulation.
+    // Mirrors the working approach already in RouteMap.jsx: watch real
+    // position, compute real remaining distance against the geocoded
+    // destination, derive progress % and a recalculated ETA from that.
     setIsTracking(true);
-    watchRef.current = setInterval(() => {
-      setProgress((prev) => {
-        const newProgress = Math.min(prev + Math.random() * 1.5, 99);
+    watchRef.current = navigator.geolocation.watchPosition(
+      (position) => {
+        const newPos = {
+          lat: position.coords.latitude,
+          lng: position.coords.longitude,
+        };
+        setUserLocation(newPos);
 
-        if (directionsData?.duration?.trafficSeconds) {
-          const remainingSeconds = Math.round(
-            directionsData.duration.trafficSeconds * (1 - newProgress / 100),
+        if (
+          window.google?.maps?.geometry &&
+          routeDest?.lat &&
+          directionsData?.distance?.meters > 0
+        ) {
+          const totalMeters = directionsData.distance.meters;
+          const remainingMeters =
+            google.maps.geometry.spherical.computeDistanceBetween(
+              new google.maps.LatLng(newPos.lat, newPos.lng),
+              new google.maps.LatLng(routeDest.lat, routeDest.lng),
+            );
+          const pct = Math.max(
+            0,
+            Math.min(100, Math.round((1 - remainingMeters / totalMeters) * 100)),
           );
-          setEta((prevEta) => ({
-            ...prevEta,
-            display: formatDuration(remainingSeconds),
-            arrivalTime: new Date(
-              Date.now() + remainingSeconds * 1000,
-            ).toLocaleTimeString("en-IN", {
-              hour: "2-digit",
-              minute: "2-digit",
-            }),
-            totalMinutes: Math.round(remainingSeconds / 60),
-          }));
-        }
+          setProgress(pct);
 
-        return newProgress;
-      });
-    }, 3000);
+          if (directionsData?.duration?.trafficSeconds) {
+            const remainingSeconds = Math.round(
+              directionsData.duration.trafficSeconds *
+                (remainingMeters / totalMeters),
+            );
+            setEta((prevEta) => ({
+              ...prevEta,
+              display: formatDuration(remainingSeconds),
+              arrivalTime: new Date(
+                Date.now() + remainingSeconds * 1000,
+              ).toLocaleTimeString("en-IN", {
+                hour: "2-digit",
+                minute: "2-digit",
+              }),
+              totalMinutes: Math.round(remainingSeconds / 60),
+            }));
+          }
+        }
+      },
+      (error) => console.warn("GPS tracking error:", error.message),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 },
+    );
   }
 
   function refreshDirections() {
@@ -382,7 +446,7 @@ export default function LiveNavigation({
   }
 
   // Only navigation tab — fuel/service/tolls are standalone cards in TripDashboard
-  const tabs = [{ id: "navigation", icon: "🧭", label: "Live Navigation" }];
+  const tabs = [{ id: "navigation", icon: ICONS.compass, label: "Live Navigation" }];
 
   return (
     <div>
@@ -407,8 +471,8 @@ export default function LiveNavigation({
               borderRadius: "10px",
               border: "none",
               background:
-                activeTab === tab.id ? "rgba(76,227,247,0.12)" : "transparent",
-              color: activeTab === tab.id ? "#4ce3f7" : "rgba(255,255,255,0.4)",
+                activeTab === tab.id ? "rgba(139,92,246,0.12)" : "transparent",
+              color: activeTab === tab.id ? "#8b5cf6" : "rgba(255,255,255,0.4)",
               fontSize: "11px",
               fontWeight: "600",
               cursor: "pointer",
@@ -416,7 +480,7 @@ export default function LiveNavigation({
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              gap: "4px",
+              gap: "6px",
               transition: "all 0.2s",
             }}
           >
@@ -439,14 +503,20 @@ export default function LiveNavigation({
                 padding: "4px",
                 background: "rgba(245,158,11,0.08)",
                 borderRadius: "6px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: "5px",
               }}
             >
-              ⚡ Estimated data - Live directions unavailable
+              <span style={{ display: "inline-flex" }}>{ICONS.bolt}</span>
+              Estimated data - Live directions unavailable
             </div>
           )}
 
           {/* Distance, ETA, Arrival cards */}
           <div
+            className="tdb-stat-grid"
             style={{
               display: "grid",
               gridTemplateColumns: "1fr 1fr 1fr",
@@ -462,17 +532,18 @@ export default function LiveNavigation({
                   : distance
                     ? `${distance.km} km`
                     : "--",
-                icon: "📏",
+                icon: ICONS.ruler,
               },
-              { label: "ETA", value: eta ? eta.display : "--", icon: "🕐" },
+              { label: "ETA", value: eta ? eta.display : "--", icon: ICONS.clock },
               {
                 label: "Arrival",
                 value: eta ? eta.arrivalTime : "--",
-                icon: "🏁",
+                icon: ICONS.flag,
               },
             ].map(({ label, value, icon }) => (
               <div
                 key={label}
+                className="tdb-stat-tile"
                 style={{
                   padding: "10px",
                   background: "rgba(255,255,255,0.03)",
@@ -487,14 +558,18 @@ export default function LiveNavigation({
                     color: "rgba(255,255,255,0.4)",
                     textTransform: "uppercase",
                     fontWeight: "600",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: "4px",
                   }}
                 >
-                  {icon} {label}
+                  <span style={{ display: "inline-flex" }}>{icon}</span> {label}
                 </div>
                 <div
                   style={{
                     fontSize: "14px",
-                    color: "#4ce3f7",
+                    color: "#8b5cf6",
                     fontWeight: "700",
                     marginTop: "3px",
                   }}
@@ -519,7 +594,17 @@ export default function LiveNavigation({
                 gap: "8px",
               }}
             >
-              <span style={{ fontSize: "16px" }}>{traffic.icon}</span>
+              <span
+                style={{
+                  display: "inline-block",
+                  width: "10px",
+                  height: "10px",
+                  borderRadius: "50%",
+                  background: traffic.color,
+                  boxShadow: `0 0 8px ${traffic.color}80`,
+                  flexShrink: 0,
+                }}
+              />
               <span
                 style={{
                   color: traffic.color,
@@ -544,18 +629,18 @@ export default function LiveNavigation({
           )}
 
           {/* Controls */}
-          <div style={{ display: "flex", gap: "8px", marginBottom: "14px" }}>
+          <div className="tdb-controls-row" style={{ display: "flex", gap: "8px", marginBottom: "14px" }}>
             <button
               onClick={startLiveTracking}
               style={{
                 flex: 1,
                 padding: "12px",
                 borderRadius: "10px",
-                border: `1px solid ${isTracking ? "rgba(34,197,94,0.4)" : "rgba(76,227,247,0.3)"}`,
+                border: `1px solid ${isTracking ? "rgba(34,197,94,0.4)" : "rgba(139,92,246,0.3)"}`,
                 background: isTracking
                   ? "rgba(34,197,94,0.1)"
-                  : "rgba(76,227,247,0.06)",
-                color: isTracking ? "#22c55e" : "#4ce3f7",
+                  : "rgba(139,92,246,0.06)",
+                color: isTracking ? "#22c55e" : "#8b5cf6",
                 fontWeight: "700",
                 fontSize: "12px",
                 cursor: "pointer",
@@ -579,7 +664,10 @@ export default function LiveNavigation({
                   Live Tracking
                 </>
               ) : (
-                "📍 Start Tracking"
+                <>
+                  <span style={{ display: "inline-flex" }}>{ICONS.pin}</span>
+                  Start Tracking
+                </>
               )}
             </button>
             <button
@@ -596,9 +684,16 @@ export default function LiveNavigation({
                 cursor: loadingDirections ? "not-allowed" : "pointer",
                 fontFamily: "Quicksand, sans-serif",
                 opacity: loadingDirections ? 0.5 : 1,
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
               }}
             >
-              {loadingDirections ? "⏳" : "🔄"}
+              {loadingDirections ? (
+                <span style={{ display: "inline-flex", animation: "spin 0.8s linear infinite" }}>{ICONS.loader}</span>
+              ) : (
+                ICONS.refresh
+              )}
             </button>
           </div>
 
@@ -629,7 +724,7 @@ export default function LiveNavigation({
                 style={{
                   height: "100%",
                   width: `${progress}%`,
-                  background: "linear-gradient(90deg, #0400ff, #4ce3f7)",
+                  background: "linear-gradient(90deg, #6366f1, #a855f7)",
                   borderRadius: "3px",
                   transition: "width 0.5s ease",
                 }}
@@ -654,9 +749,13 @@ export default function LiveNavigation({
                   fontWeight: "600",
                   marginBottom: "8px",
                   textTransform: "uppercase",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "5px",
                 }}
               >
-                📋 Turn-by-Turn ({directionsData.steps.length} steps)
+                <span style={{ display: "inline-flex" }}>{ICONS.list}</span>
+                Turn-by-Turn ({directionsData.steps.length} steps)
               </div>
               {directionsData.steps.map((step, i) => (
                 <div
@@ -674,12 +773,13 @@ export default function LiveNavigation({
                 >
                   <span
                     style={{
-                      fontSize: "18px",
+                      display: "inline-flex",
+                      color: "#8b5cf6",
                       flexShrink: 0,
                       marginTop: "1px",
                     }}
                   >
-                    {step.icon}
+                    {MANEUVER_ICONS[step.icon] || MANEUVER_ICONS.straight}
                   </span>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div
@@ -720,8 +820,8 @@ export default function LiveNavigation({
                   width: "24px",
                   height: "24px",
                   borderRadius: "50%",
-                  border: "2px solid rgba(76,227,247,0.2)",
-                  borderTopColor: "#4ce3f7",
+                  border: "2px solid rgba(139,92,246,0.2)",
+                  borderTopColor: "#8b5cf6",
                   animation: "spin 0.8s linear infinite",
                   margin: "0 auto 10px",
                 }}
@@ -745,24 +845,24 @@ function stripHtml(html) {
 
 function getStepIcon(maneuver) {
   const icons = {
-    "turn-slight-left": "↖️",
-    "turn-sharp-left": "⬅️",
-    "turn-left": "⬅️",
-    "turn-slight-right": "↗️",
-    "turn-sharp-right": "➡️",
-    "turn-right": "➡️",
-    straight: "⬆️",
-    "keep-left": "↖️",
-    "keep-right": "↗️",
-    merge: "↗️",
-    "roundabout-left": "↩️",
-    "roundabout-right": "↪️",
-    "uturn-left": "↩️",
-    "uturn-right": "↪️",
-    ferry: "⛴️",
-    "ferry-train": "🚂",
+    "turn-slight-left": "slight-left",
+    "turn-sharp-left": "left",
+    "turn-left": "left",
+    "turn-slight-right": "slight-right",
+    "turn-sharp-right": "right",
+    "turn-right": "right",
+    straight: "straight",
+    "keep-left": "slight-left",
+    "keep-right": "slight-right",
+    merge: "merge",
+    "roundabout-left": "roundabout-left",
+    "roundabout-right": "roundabout-right",
+    "uturn-left": "uturn-left",
+    "uturn-right": "uturn-right",
+    ferry: "ferry",
+    "ferry-train": "ferry-train",
   };
-  return icons[maneuver] || "➡️";
+  return icons[maneuver] || "straight";
 }
 
 function formatDuration(seconds) {
