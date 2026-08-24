@@ -336,6 +336,15 @@ export default function TripDashboard() {
   const [routeTarget,   setRouteTarget]  = useState(null);
   const rightPanelRef                    = useRef(null);
 
+  // ── Shared trip-progress percentage ──────────────────────────
+  // LiveNavigation runs the real GPS watch and computes this correctly;
+  // RouteMap previously computed its own separate copy that only updated
+  // if ITS OWN "Track" button was pressed, so the two displays could
+  // show different numbers (e.g. 91% vs 0%) even though they're meant
+  // to represent the same thing. RouteMap already had an unused
+  // `progress` prop for exactly this — this just wires it up.
+  const [tripProgress, setTripProgress] = useState(0);
+
   // ── Mobile view switcher (Live Navigation / Live Route Map / Trip Menu) ──
   // Defaults to "nav" per spec. Desktop (>900px) ignores this entirely —
   // the three-column layout stays untouched, this only drives the
@@ -707,6 +716,7 @@ export default function TripDashboard() {
               key={`nav-${booking.pickup}-${booking.dropoff}`}
               pickupAddress={booking.pickup}
               dropoffAddress={booking.dropoff}
+              onProgressChange={setTripProgress}
             />
           </div>
         </aside>
@@ -722,6 +732,7 @@ export default function TripDashboard() {
               dropoff={booking.dropoff}
               routeTarget={routeTarget}
               onResetRoute={handleResetRoute}
+              progress={tripProgress}
             />
           </div>
         </main>

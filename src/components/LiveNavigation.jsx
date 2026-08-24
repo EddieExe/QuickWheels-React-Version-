@@ -1,4 +1,9 @@
 // src/components/LiveNavigation.jsx
+/* global google */
+// `google` comes from the Google Maps JS API <script> tag (loaded
+// externally, not an npm import), so ESLint has no way to know it's a
+// real global — this comment is the standard fix, telling ESLint it's
+// intentional rather than suppressing the rule file-wide.
 
 import { useState, useEffect, useRef } from "react";
 import { getUserLocation } from "../utils/locationService";
@@ -44,8 +49,9 @@ const MANEUVER_ICONS = {
 export default function LiveNavigation({
   pickupAddress = "",
   dropoffAddress = "",
+  onProgressChange,
 }) {
-  const [userLocation, setUserLocation] = useState(null);
+  const [, setUserLocation] = useState(null);
   const [directionsData, setDirectionsData] = useState(null);
   const [distance, setDistance] = useState(null);
   const [eta, setEta] = useState(null);
@@ -106,6 +112,11 @@ export default function LiveNavigation({
       mounted = false;
       if (watchRef.current) navigator.geolocation.clearWatch(watchRef.current);
     };
+    // initNavigation is intentionally omitted: it's redefined every render
+    // (not memoized), and this poll is only meant to (re)start when the
+    // booking's pickup/dropoff addresses actually change — adding it here
+    // would restart the Maps-readiness poll on every render instead.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pickupAddress, dropoffAddress]);
 
   // Geocode an address string to coordinates
@@ -138,7 +149,7 @@ export default function LiveNavigation({
       try {
         location = await getUserLocation();
         setUserLocation(location);
-      } catch (e) {
+      } catch {
         console.warn("GPS not available");
       }
 
@@ -414,6 +425,7 @@ export default function LiveNavigation({
             Math.min(100, Math.round((1 - remainingMeters / totalMeters) * 100)),
           );
           setProgress(pct);
+          onProgressChange?.(pct);
 
           if (directionsData?.duration?.trafficSeconds) {
             const remainingSeconds = Math.round(
@@ -442,6 +454,7 @@ export default function LiveNavigation({
   function refreshDirections() {
     setLoadingDirections(true);
     setProgress(0);
+    onProgressChange?.(0);
     initNavigation();
   }
 

@@ -1,4 +1,7 @@
 // src/components/RouteMap.jsx
+/* global google */
+// `google` comes from the Google Maps JS API <script> tag (loaded
+// externally, not an npm import) — same as LiveNavigation.jsx.
 
 import { useState, useEffect, useRef, useCallback } from "react";
 import {
@@ -95,31 +98,6 @@ export default function RouteMap({ pickup, dropoff, routeTarget = null, onResetR
     });
   }
 
-  // ── Step 1: Get user GPS location ──
-  useEffect(() => {
-    (async () => {
-      try {
-        const location = await getUserLocation();
-        setUserLocation(location);
-        setCarPosition(location);
-      } catch (error) {
-        console.error("Location error:", error);
-      }
-    })();
-
-    return () => {
-      if (trackingRef.current)
-        navigator.geolocation?.clearWatch(trackingRef.current);
-    };
-  }, []);
-
-  // ── Step 2: Map ready → geocode & fetch route ──
-  useEffect(() => {
-    if (mapReady && pickup && dropoff) {
-      fetchRoute();
-    }
-  }, [mapReady, pickup, dropoff, routeTarget, userLocation]);
-
   async function fetchRoute() {
     if (!window.google?.maps) return;
 
@@ -165,6 +143,36 @@ export default function RouteMap({ pickup, dropoff, routeTarget = null, onResetR
       },
     );
   }
+
+  // ── Step 1: Get user GPS location ──
+  useEffect(() => {
+    (async () => {
+      try {
+        const location = await getUserLocation();
+        setUserLocation(location);
+        setCarPosition(location);
+      } catch (error) {
+        console.error("Location error:", error);
+      }
+    })();
+
+    return () => {
+      if (trackingRef.current)
+        navigator.geolocation?.clearWatch(trackingRef.current);
+    };
+  }, []);
+
+  // ── Step 2: Map ready → geocode & fetch route ──
+  useEffect(() => {
+    if (mapReady && pickup && dropoff) {
+      fetchRoute();
+    }
+    // fetchRoute is intentionally omitted: it's redefined every render
+    // (not memoized), and this is only meant to re-run when these
+    // specific values change — adding it here would re-fetch on every
+    // render instead.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapReady, pickup, dropoff, routeTarget, userLocation]);
 
   // ── Map callbacks ──
   const onMapLoad = useCallback((map) => {
@@ -415,7 +423,12 @@ export default function RouteMap({ pickup, dropoff, routeTarget = null, onResetR
               {label === "Distance" && routeInfo.totalDistance}
               {label === "ETA" && routeInfo.eta}
               {label === "Remaining" && routeInfo.remainingDistance}
-              {label === "Progress" && `${routeInfo.progressPercent}%`}
+              {/* Was routeInfo.progressPercent — that only updated when
+                  THIS component's own "Track" button/GPS watch fired,
+                  independent of LiveNavigation's tracking. Now reads
+                  the same shared value LiveNavigation reports up via
+                  TripDashboard, so both displays always agree. */}
+              {label === "Progress" && `${progress}%`}
             </div>
           </div>
         ))}
