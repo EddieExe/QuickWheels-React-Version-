@@ -154,6 +154,21 @@ function Footer() {
           </div>
         </div>
       </div>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "center",
+          gap: "22px",
+          flexWrap: "wrap",
+          padding: "14px 16px 4px",
+          position: "relative",
+          zIndex: 2,
+        }}
+      >
+        <Link to="/terms" style={{ color: "rgba(255,255,255,.65)", fontSize: "13px", textDecoration: "none" }}>Terms of Service</Link>
+        <Link to="/privacy" style={{ color: "rgba(255,255,255,.65)", fontSize: "13px", textDecoration: "none" }}>Privacy Policy</Link>
+        <Link to="/cancellation-policy" style={{ color: "rgba(255,255,255,.65)", fontSize: "13px", textDecoration: "none" }}>Cancellation and Refund Policy</Link>
+      </div>
       <p className="footer-copyright">
         &copy; QuickWheels Car Rental Services - All rights reserved.<br></br>
         Made with Love, by EddieExe

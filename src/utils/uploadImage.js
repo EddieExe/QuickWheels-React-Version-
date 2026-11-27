@@ -1,13 +1,25 @@
 // src/utils/uploadImage.js
 
-export async function uploadToCloudinary(file, onProgress) {
+// FIX: this function previously had NO folder parameter at all — every
+// single upload across the whole app (car listing photos, dealer logos,
+// customer ID documents, digital signatures, inspection damage photos,
+// profile pictures) silently landed in the same hardcoded "dealer_cars"
+// folder in Cloudinary. That's why the media library shows car photos,
+// character art, cat photos, and everything else all mixed together.
+//
+// `folder` is now a real parameter with a safe default (dealer_cars, so
+// any old call site that doesn't pass one keeps working exactly as
+// before). Every OTHER call site across the app should now explicitly
+// pass the folder that actually describes what it's uploading —
+// see verificationUtils.js and inspectionUtils.js for examples.
+export async function uploadToCloudinary(file, onProgress, folder = "dealer_cars") {
   const cloudName = import.meta.env.VITE_CLOUDINARY_CLOUD_NAME;
   const uploadPreset = import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET;
 
   const formData = new FormData();
   formData.append("file", file);
   formData.append("upload_preset", uploadPreset);
-  formData.append("folder", "dealer_cars");
+  formData.append("folder", folder);
 
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();

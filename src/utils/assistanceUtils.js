@@ -1,3 +1,5 @@
+// src/utils/assistanceUtils.js
+
 /**
  * On-Road Assistance Service
  * Handles all roadside assistance requests
@@ -315,13 +317,33 @@ export async function createAssistanceRequest(userId, serviceType, location, boo
         address: location.address || 'Current Location',
         googleMapsUrl: location.googleMapsUrl || '',
       },
+      // FIX: AssistanceRequest.jsx passes the ENTIRE booking object as
+      // `bookingInfo`, so `bookingInfo.bookingId` here was always the
+      // human-readable display string (e.g. "QW-1788549144914"), never
+      // the actual Firestore document ID. The Firestore security rules'
+      // exists()/get() calls treat this field as a document path segment
+      // — that lookup could never succeed against a doc ID that never
+      // matches, so isValidAssistanceCreate() was silently rejecting
+      // every assistance request tied to a real booking (which, per this
+      // screen's own addon gate, is the only way it's ever used). Storing
+      // the real doc ID separately as bookingDocId (matching the
+      // bookingId/bookingDocId convention already used in
+      // paymentLedger.js) lets the rules do a correct path lookup while
+      // bookingId stays purely a display value.
       bookingInfo: bookingInfo
         ? {
             bookingId: bookingInfo.bookingId || null,
+            bookingDocId: bookingInfo.id || null,
             carModel: bookingInfo.carModel || null,
             carNumberPlate: bookingInfo.carNumberPlate || null,
           }
         : null,
+      // FIX: denormalized directly onto the top-level document (not just
+      // nested under bookingInfo) so dealer-scoped queries/rules don't
+      // need a nested get() per document. AssistanceRequest.jsx's addon
+      // gate means `bookingInfo` (the full booking) always has a real
+      // dealerId whenever this function is called from that screen.
+      dealerId: bookingInfo?.dealerId || null,
       etaMinutes: service.etaMinutes,
       estimatedArrival: new Date(Date.now() + service.etaMinutes * 60000).toISOString(),
       statusHistory: [
@@ -465,8 +487,15 @@ export function calculateETADisplay(createdAt, etaMinutes) {
 // ─── Get Assistance Requests for a Dealer ─────────────────────
 export async function getPendingAssistanceRequests(dealerId) {
   try {
+    // FIX: this function accepted a dealerId parameter but never used it
+    // in the query — it only filtered by status, so every dealer using
+    // AssistanceRequestList.jsx saw every OTHER dealer's pending
+    // assistance/SOS requests too, platform-wide. Now scoped by the
+    // dealerId denormalized onto the document at creation time (see
+    // createAssistanceRequest above).
     const q = query(
       collection(db, 'assistance_requests'),
+      where('dealerId', '==', dealerId),
       where('status', 'in', [
         REQUEST_STATUS.PENDING,
         REQUEST_STATUS.CONFIRMED,

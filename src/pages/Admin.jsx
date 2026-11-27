@@ -1,19 +1,71 @@
 // Admin.jsx  — RBAC-integrated build (new version)
 import { useState, useEffect, useRef } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useLocation } from "react-router-dom";
 import {
   collection, getDocs, query, orderBy, where,
-  doc, getDoc, updateDoc, onSnapshot, deleteDoc, addDoc,
+  doc, getDoc, updateDoc, onSnapshot, deleteDoc,
+  collectionGroup, setDoc,
 } from "firebase/firestore";
 import { db } from "../firebase";
 import { useAuth } from "../context/AuthContext";
-import jsPDF from "jspdf";
 import emailjs from "@emailjs/browser";
-import { sendApprovalEmail, sendRejectionEmail } from "../utils/emailService";
+import { sendApprovalEmail, sendRejectionEmail, sendDealerApprovalEmail, sendDealerRejectionEmail, sendDealerSuspensionEmail } from "../utils/emailService";
+import { FLOW_STATUS_MAP, normalizeBookingStatus, hasOutstandingBalance, getFlowProgress } from "../utils/bookingFlow";
+import { playNotificationRing } from "../utils/notificationRing";
+import { bookingRevenueUsd, sumRevenueUsd, countRevenueBookings, revenueDate, isRevenueBooking } from "../utils/revenueUtils";
+import PaymentReceipts from "../components/shared/PaymentReceipts";
+
+// What the admin bell watches on each booking, to spot important changes while the page is open.
+const adminWatch = (b) => ({
+  status: b.status || "",
+  paid: !!(b.onlinePayment && b.onlinePayment.status === "paid"),
+  refund: (b.onlinePayment && b.onlinePayment.refund && b.onlinePayment.refund.status) || "",
+  late: !!b.lateReturnNotified,
+});
+
+// Notification cards for the important things that CHANGED on a booking since last seen.
+function adminEventsFor(b, seen) {
+  const cur = adminWatch(b);
+  const who = b.userName || b.userEmail || "A customer";
+  const car = b.carModel || "a car";
+  const sym = b.currencySymbol || "$";
+  const out = [];
+  const add = (title, text, accent, icon) =>
+    out.push({ id: Date.now() + Math.random(), type: "event", title, text, accent, icon, bookingId: b.bookingId, timestamp: new Date(), read: false });
+  if (cur.status !== seen.status) {
+    if (cur.status === "cancelled") add("Booking cancelled", `${who} - ${car} (pickup ${b.pickupDate || "?"})`, "#ef4444", "\u2716");
+    else if (cur.status === "no_show") add("No-show", `${who} did not collect ${car}; penalty applied`, "#ef4444", "\u26A0");
+    else if (cur.status === "rejected") add("Booking declined", `A dealer declined ${who}'s booking of ${car}`, "#f59e0b", "\u2716");
+    else if (cur.status === "completed") add("Trip completed", `${who} - ${car}`, "#22c55e", "\u2714");
+    else if (cur.status === "confirmed") add("Booking approved", `${who} - ${car}`, "#22c55e", "\u2714");
+    else if (cur.status === "pickup_awaited") add("Pickup day", `${who} collects ${car} today`, "#4ce3f7", "\u279C");
+    else if (cur.status === "picked_up") add("Car picked up", `${who} - ${car}`, "#4ce3f7", "\u279C");
+    else if (cur.status === "pickup_inspected") add("Pickup inspection done", `${who} - ${car}`, "#4ce3f7", "\u279C");
+    else if (cur.status === "pickup_verified") add("Pickup verified", `${who} - ${car}`, "#4ce3f7", "\u279C");
+    else if (cur.status === "ongoing_trip") add("Trip started", `${who} - ${car}`, "#4ce3f7", "\u279C");
+    else if (cur.status === "return_pending") add("Return due", `${car} is due back from ${who}`, "#f59e0b", "\u23F0");
+    else if (cur.status === "driver_arrived") add("Driver arrived back", `${who} returned ${car}`, "#4ce3f7", "\u279C");
+    else if (cur.status === "return_inspected") add("Return inspection done", `${who} - ${car}`, "#4ce3f7", "\u279C");
+    else if (cur.status === "extra_charges") add("Extra charges recorded", `${who} - ${car}`, "#f59e0b", "$");
+    else if (cur.status === "on_hold") add("Booking on hold", `${who} - ${car}`, "#f59e0b", "\u26A0");
+  }
+  if (cur.paid && !seen.paid) {
+    const amt = Number(b.onlinePayment.paidAmount) || 0;
+    add("Online payment received", `${who} paid ${sym}${amt.toLocaleString("en-IN")} for ${car}`, "#22c55e", "$");
+  }
+  if (cur.refund !== seen.refund && cur.refund === "initiated") {
+    const amt = Number(b.onlinePayment.refund.amount) || 0;
+    add("Refund initiated", `${sym}${amt.toLocaleString("en-IN")} refunded to ${who} (${car})`, "#3b82f6", "\u21BA");
+  }
+  if (cur.refund !== seen.refund && cur.refund === "failed") {
+    add("Refund failed - action needed", `The automatic refund for ${who} (${car}) did not go through. Refund it manually in the Razorpay Dashboard.`, "#ef4444", "\u26A0");
+  }
+  if (cur.late && !seen.late) add("Late return", `${car} is overdue - ${who}`, "#ef4444", "\u23F0");
+  return out;
+}
 import {
   logAdminAction,
   getFilteredNavItems,
-  hasPermission,
   PERMISSIONS,
   ROLE_NAMES,
   ROLE_COLORS,
@@ -25,7 +77,11 @@ import BulkActionBar from "../components/admin/BulkActionBar";
 import DealerLocationModal from "../components/admin/DealerLocationModal";
 import AdminEmergencyDashboard from "./admin/AdminEmergencyDashboard";
 import SystemMonitoring from "./admin/SystemMonitoring";
-import EmailTemplateEditor from "./admin/EmailTemplateEditor";
+import useSystemHealth from "../hooks/useSystemHealth";
+import useAdminNotifications from "../hooks/useAdminNotifications";
+import useDealerOnlinePayments from "../hooks/useDealerOnlinePayments";
+import OnlinePaymentsBadge from "../components/shared/OnlinePaymentsBadge";
+import EmailTemplateEditor, { groupMeta } from "./admin/EmailTemplateEditor";
 import AdminSettings from "./admin/AdminSettings";
 import AuditLogs from "./admin/AuditLogs";
 import ExportReports from "./admin/ExportReports";
@@ -38,6 +94,8 @@ import RetentionAnalytics from "../components/admin/RetentionAnalytics";
 import RevenueRoutes from "../components/admin/RevenueRoutes";
 import DealerDocuments from "../components/admin/DealerDocuments";
 import DealerPerformance from "../components/admin/DealerPerformance";
+import InspectionReportViewer from "../components/shared/InspectionReportViewer";
+import ReviewsPanel from "../components/shared/ReviewsPanel";
 
 // Collapsible sections (System Monitor, Filters, Audit Log, Backup, etc.)
 // should default OPEN on desktop — same as before — but CLOSED on mobile,
@@ -48,12 +106,16 @@ function getDefaultCollapsibleOpen() {
   return typeof window !== "undefined" ? window.innerWidth > 768 : true;
 }
 import DealerCommission from "../components/admin/DealerCommission";
-import { createPaymentRecord } from "../utils/paymentLedger";
+import { adminLinkFor } from "../utils/notificationLinks";
+import { focusBookingSoon } from "../utils/focusBooking";
+
 import BreakdownRequests from "../components/admin/BreakdownRequests";
 import DemandAnalytics from "../components/admin/DemandAnalytics";
 import AdminStatusAutomation from "../components/admin/AdminStatusAutomation";
 import AdminExtensionRequests from "../components/admin/AdminExtensionRequests";
 import { RESPONSIVE_CSS } from "../hooks/adminResponsivePatch";
+import useMoney from "../hooks/useMoney";
+import { downloadBookingReceipt as downloadReceipt } from "../utils/receiptPdf";
 
 const EMAILJS_SERVICE_ID  = "service_crw994k";
 const EMAILJS_RECEIPT_ID  = "template_npbllll";
@@ -72,6 +134,9 @@ function canAdminAct(b) {
 
 // ─── Status map ───────────────────────────────────────────
 const STATUS_MAP = {
+  // New pickup/return stages come from bookingFlow.js (single source of truth);
+  // entries below still win where the admin UI defines its own look.
+  ...FLOW_STATUS_MAP,
   confirmed:        { label:"Confirmed",          color:"#22c55e", bg:"rgba(34,197,94,0.08)",   border:"rgba(34,197,94,0.25)",   glow:"rgba(34,197,94,0.15)"  },
   cancelled:        { label:"Cancelled",          color:"#ef4444", bg:"rgba(239,68,68,0.08)",   border:"rgba(239,68,68,0.25)",   glow:"rgba(239,68,68,0.15)"  },
   cancelled_dealer: { label:"Cancelled by Dealer",color:"#f97316", bg:"rgba(249,115,22,0.08)",  border:"rgba(249,115,22,0.25)",  glow:"rgba(249,115,22,0.15)" },
@@ -79,12 +144,12 @@ const STATUS_MAP = {
   cancelled_user:   { label:"Cancelled by User",  color:"#94a3b8", bg:"rgba(148,163,184,0.08)", border:"rgba(148,163,184,0.25)", glow:"rgba(148,163,184,0.15)"},
   completed:        { label:"Completed",          color:"#a855f7", bg:"rgba(168,85,247,0.08)",  border:"rgba(168,85,247,0.25)",  glow:"rgba(168,85,247,0.15)" },
   on_hold:          { label:"On Hold",            color:"#f59e0b", bg:"rgba(245,158,11,0.08)",  border:"rgba(245,158,11,0.25)",  glow:"rgba(245,158,11,0.15)" },
-  active:           { label:"Active",             color:"#a855f7", bg:"rgba(168,85,247,0.08)",  border:"rgba(168,85,247,0.25)",  glow:"rgba(168,85,247,0.15)" },
+  active:           { label:"Ongoing Trip",       color:"#a855f7", bg:"rgba(168,85,247,0.08)",  border:"rgba(168,85,247,0.25)",  glow:"rgba(168,85,247,0.15)" },
   pending_approval: { label:"Pending",            color:"#a855f7", bg:"rgba(168,85,247,0.08)",  border:"rgba(168,85,247,0.25)",  glow:"rgba(168,85,247,0.15)" },
-  upcoming_trip:    { label:"Upcoming Trip",      color:"#3b82f6", bg:"rgba(59,130,246,0.08)",  border:"rgba(59,130,246,0.25)",  glow:"rgba(59,130,246,0.15)" },
-  pickup_awaited:   { label:"Pickup Awaited",     color:"#f59e0b", bg:"rgba(245,158,11,0.08)",  border:"rgba(245,158,11,0.25)",  glow:"rgba(245,158,11,0.15)" },
+  upcoming_trip:    { label:"Upcoming",           color:"#3b82f6", bg:"rgba(59,130,246,0.08)",  border:"rgba(59,130,246,0.25)",  glow:"rgba(59,130,246,0.15)" },
+  pickup_awaited:   { label:"Waiting for Pickup", color:"#f59e0b", bg:"rgba(245,158,11,0.08)",  border:"rgba(245,158,11,0.25)",  glow:"rgba(245,158,11,0.15)" },
   ongoing_trip:     { label:"Ongoing Trip",       color:"#10b981", bg:"rgba(16,185,129,0.08)",  border:"rgba(16,185,129,0.25)",  glow:"rgba(16,185,129,0.15)" },
-  return_pending:   { label:"Return Pending",     color:"#f59e0b", bg:"rgba(245,158,11,0.08)",  border:"rgba(245,158,11,0.25)",  glow:"rgba(245,158,11,0.15)" },
+  return_pending:   { label:"Return Due",         color:"#f59e0b", bg:"rgba(245,158,11,0.08)",  border:"rgba(245,158,11,0.25)",  glow:"rgba(245,158,11,0.15)" },
   no_show:          { label:"No Show",            color:"#ef4444", bg:"rgba(239,68,68,0.08)",   border:"rgba(239,68,68,0.25)",   glow:"rgba(239,68,68,0.15)"  },
   dealer_confirmed: { label:"Dealer Approved",    color:"#a855f7", bg:"rgba(168,85,247,0.08)",  border:"rgba(168,85,247,0.25)",  glow:"rgba(168,85,247,0.15)" },
   rejected:         { label:"Rejected",           color:"#ef4444", bg:"rgba(239,68,68,0.08)",   border:"rgba(239,68,68,0.25)",   glow:"rgba(239,68,68,0.15)"  },
@@ -97,7 +162,8 @@ function getEffectiveStatus(b) {
     if (b.cancelledBy === "admin")  return "cancelled_admin";
     if (b.cancelledBy === "user")   return "cancelled_user";
   }
-  return b.status;
+  // Legacy "active" is resolved to the real stage from the booking's flags.
+  return normalizeBookingStatus(b);
 }
 
 const TERMINAL_RED = new Set(["cancelled","cancelled_dealer","cancelled_admin","cancelled_user","rejected","no_show"]);
@@ -349,8 +415,13 @@ function getStatusMeta(status) {
   return { color: "#f59e0b", bg: "rgba(245,158,11,0.1)", border: "rgba(245,158,11,0.2)" };
 }
 
-function DealerDetailModal({ dealer, onClose, onAction }) {
-  const [activeTab, setActiveTab] = useState("business");
+// The screens a link such as /admin?nav=dealers can open (the ids used by activeNav).
+const ADMIN_NAV_IDS = ["admin_settings", "audit_logs", "bookings", "cars", "data_backup", "dealers", "emergency", "export_reports", "locations", "notifications", "overview", "reviews", "system", "templates", "trends", "userBookings", "users"];
+
+// initialTab: opens the dealer window on that tab (a link from an alert opens it on "documents").
+function DealerDetailModal({ dealer, onClose, onAction, initialTab }) {
+  const { money } = useMoney();
+  const [activeTab, setActiveTab] = useState(initialTab || "business");
   const [dealerCars, setDealerCars] = useState([]);
   const [dealerBookings, setDealerBookings] = useState([]);
   const [dealerUsers, setDealerUsers] = useState([]);
@@ -379,7 +450,7 @@ function DealerDetailModal({ dealer, onClose, onAction }) {
               email: b.userEmail,
               name: b.userName || b.userEmail,
               count: (userMap[b.userEmail]?.count || 0) + 1,
-              revenue: (userMap[b.userEmail]?.revenue || 0) + (b.total || 0),
+              revenue: (userMap[b.userEmail]?.revenue || 0) + bookingRevenueUsd(b),
             };
           }
         });
@@ -422,9 +493,8 @@ function DealerDetailModal({ dealer, onClose, onAction }) {
     setTabLoading(false);
   }
 
-  const totalRevenue = dealerBookings
-    .filter(b => b.status === "confirmed" || b.status === "completed")
-    .reduce((s, b) => s + (b.total || 0), 0);
+  // Same revenue rule as the dealer screens (only trips that really started).
+  const totalRevenue = sumRevenueUsd(dealerBookings);
 
   const statusMeta = getStatusMeta(dealer.status);
   const [tabTitle, tabDesc] = TAB_COPY[activeTab];
@@ -678,7 +748,8 @@ function DealerDetailModal({ dealer, onClose, onAction }) {
             </div>
             <div className="dm-brand-foot">
               <span className="dm-status-pill"><span className="dm-status-dot" />{dealer.status}</span>
-              <span className="dm-brand-revenue">${totalRevenue.toLocaleString()}</span>
+              <span className="dm-status-pill" style={{ color: dealer.verificationStatus === "verified" ? "#22c55e" : "#ef4444" }}><span className="dm-status-dot" style={{ background: dealer.verificationStatus === "verified" ? "#22c55e" : "#ef4444" }} />{dealer.verificationStatus === "verified" ? "verified" : "under verification"}</span>
+              <span className="dm-brand-revenue">{money(totalRevenue)}</span>
             </div>
           </div>
 
@@ -778,7 +849,7 @@ function DealerDetailModal({ dealer, onClose, onAction }) {
                           <div className="dm-fleet-body">
                             <p className="dm-fleet-model">{car.model}</p>
                             <div className="dm-fleet-foot">
-                              <p className="dm-fleet-price">${car.price}<span>/day</span></p>
+                              <p className="dm-fleet-price">{money(car.price)}<span>/day</span></p>
                               <span className="dm-fleet-badge" style={{ background: car.isAvailable ? "rgba(16,185,129,0.1)" : "rgba(239,68,68,0.1)", color: car.isAvailable ? "#10b981" : "#ef4444" }}>
                                 {car.isAvailable ? "ACTIVE" : "STAGED"}
                               </span>
@@ -803,7 +874,7 @@ function DealerDetailModal({ dealer, onClose, onAction }) {
                               <p className="dm-booking-hash">MUT_HASH_{b.bookingId?.slice(-8).toUpperCase()}</p>
                             </div>
                             <div>
-                              <p className="dm-booking-price">${b.total}</p>
+                              <p className="dm-booking-price">{money(b.total)}</p>
                               <p className="dm-booking-status">{b.status}</p>
                             </div>
                           </div>
@@ -846,7 +917,7 @@ function DealerDetailModal({ dealer, onClose, onAction }) {
                           </div>
                           <div className="dm-user-stats">
                             <p className="dm-user-count">{u.count} entries</p>
-                            <p className="dm-user-revenue">${u.revenue.toLocaleString()} Gross</p>
+                            <p className="dm-user-revenue">{money(u.revenue)} Gross</p>
                           </div>
                         </div>
                       ))}
@@ -1018,6 +1089,16 @@ function FancyButtonFx() {
   );
 }
 
+// New workflow stages, generated from bookingFlow.js so a rename/addition there
+// shows up in the filter without touching this file.
+const NEW_STAGE_KEYS = ["picked_up", "pickup_inspected", "pickup_verified", "driver_arrived", "return_inspected", "extra_charges"];
+const FLOW_EXTRA_OPTIONS = NEW_STAGE_KEYS.map((k) => ({
+  value: k,
+  label: FLOW_STATUS_MAP[k].label,
+  color: FLOW_STATUS_MAP[k].color,
+  icon: (c, s = 13) => (<span style={{ fontSize: s, lineHeight: 1 }}>{FLOW_STATUS_MAP[k].icon}</span>),
+}));
+
 // ─── Status filter options (used by the Bookings sidebar IconSelect) ───
 const STATUS_OPTIONS = [
   { value: "", label: "All Operational Status", color: "rgba(255,255,255,0.5)", icon: null },
@@ -1027,13 +1108,13 @@ const STATUS_OPTIONS = [
     icon: (c, s = 13) => (<svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M22 2L11 13" /><path d="M22 2l-7 20-4-9-9-4z" /></svg>) },
   { value: "confirmed", label: "Confirmed", color: "#34d399",
     icon: (c, s = 13) => (<svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><polyline points="8 12 11 15 16 9" /></svg>) },
-  { value: "upcoming_trip", label: "Upcoming Trip", color: "#a78bfa",
+  { value: "upcoming_trip", label: "Upcoming", color: "#a78bfa",
     icon: (c, s = 13) => (<svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="2.2" strokeLinecap="round"><rect x="3" y="5" width="18" height="16" rx="2" /><line x1="3" y1="10" x2="21" y2="10" /></svg>) },
-  { value: "pickup_awaited", label: "Pickup Awaited", color: "#60a5fa",
+  { value: "pickup_awaited", label: "Waiting for Pickup", color: "#60a5fa",
     icon: (c, s = 13) => (<svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 11l1.5-4.5A2 2 0 0 1 8.4 5h7.2a2 2 0 0 1 1.9 1.5L19 11" /><rect x="3" y="11" width="18" height="6" rx="2" /></svg>) },
   { value: "ongoing_trip", label: "Ongoing Trip", color: "#22d3ee",
     icon: (c, s = 13) => (<svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12h18" /><path d="M16 6l6 6-6 6" /></svg>) },
-  { value: "return_pending", label: "Return Pending", color: "#fb923c",
+  { value: "return_pending", label: "Return Due", color: "#fb923c",
     icon: (c, s = 13) => (<svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12a9 9 0 1 1 3 6.7" /><polyline points="3 17 3 21 7 21" /></svg>) },
   { value: "on_hold", label: "On Hold", color: "#facc15",
     icon: (c, s = 13) => (<svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="2.4" strokeLinecap="round"><line x1="9" y1="5" x2="9" y2="19" /><line x1="15" y1="5" x2="15" y2="19" /></svg>) },
@@ -1049,6 +1130,7 @@ const STATUS_OPTIONS = [
     icon: (c, s = 13) => (<svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 9c0-2 1.5-3 3-3s3 1 3 3c0 2-3 2.5-3 5" /><circle cx="12" cy="17.5" r="0.6" fill={c} /></svg>) },
   { value: "completed", label: "Journey Completed", color: "#4ade80",
     icon: (c, s = 13) => (<svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M9 12l2 2 4-4" /></svg>) },
+  ...FLOW_EXTRA_OPTIONS,
 ];
 
 // ─── Custom dropdown used by the Status filter (options can't render SVGs natively) ───
@@ -1185,7 +1267,23 @@ function IconSelect({ value, options, onChange }) {
 // ═══════════════════════════════════════════════════════════════════════════
 // MAIN ADMIN COMPONENT
 // ═══════════════════════════════════════════════════════════════════════════
+// Dealer records are public (customers browse them). A dealer's private details (owner name and email, commission
+// rate, revenue totals, admin decisions) live in dealers/{id}/private/profile; only the admin and that dealer can read
+// it. This loads every dealer with its private part merged on top, so the rest of this page works as before.
+async function loadDealersWithPrivate() {
+  const snap = await getDocs(collection(db, "dealers"));
+  return Promise.all(snap.docs.map(async (d) => {
+    let priv = {};
+    try {
+      const p = await getDoc(doc(db, "dealers", d.id, "private", "profile"));
+      if (p.exists()) priv = p.data();
+    } catch (e) { console.error("private dealer profile:", d.id, e.code || e.message); }
+    return { id: d.id, ...d.data(), ...priv };
+  }));
+}
+
 export default function Admin() {
+  const { money } = useMoney();
   const { user, logout, adminRole } = useAuth();
   const navigate = useNavigate();
 
@@ -1215,6 +1313,33 @@ export default function Admin() {
   const [approvingId, setApprovingId]       = useState(null);
   const [notification, setNotification]     = useState({ message:"", type:"", visible:false });
   const [reviews, setReviews]               = useState([]);
+  // Live feed of every customer review (Firestore "reviews").
+  useEffect(() => {
+    return onSnapshot(
+      collection(db, "reviews"),
+      (s) => {
+        const list = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+        if (reviewSeenRef.current) {
+          const fresh = list.filter((r) => !reviewSeenRef.current.has(r.id));
+          if (fresh.length > 0) {
+            setNotifications((p) => [
+              ...fresh.map((r) => ({
+                id: Date.now() + Math.random(), type: "event", title: "New review", accent: "#fbbf24", icon: "\u2605",
+                text: `${r.userName || "A customer"} rated ${r.carModel || "a trip"} ${r.rating}/5${r.comment ? ` - "${String(r.comment).slice(0, 60)}"` : ""}`,
+                bookingId: null, timestamp: new Date(), read: false,
+              })),
+              ...p,
+            ]);
+            setUnreadCount((p) => p + fresh.length);
+            playNotificationRing();
+          }
+        }
+        reviewSeenRef.current = new Set(list.map((r) => r.id));
+        setReviews(list);
+      },
+      (err) => console.error("reviews listener:", err),
+    );
+  }, []);
   const [selectedBookings, setSelectedBookings] = useState(new Set());
   const [selectAllMode, setSelectAllMode]   = useState(false);
   const [dealers, setDealers] = useState([]);
@@ -1235,17 +1360,47 @@ export default function Admin() {
 
   const bookingsRef  = useRef(null);
   const isFirstLoad  = useRef(true);
+  const adminSeenRef = useRef({});
+  const reviewSeenRef = useRef(null); // review ids already known (null until the first list arrives) // bookingId -> what the bell last saw (status, payment, refund, late)
+  const extDaysRef   = useRef({}); // bookingId -> extensionDays last seen (to spot new extensions)
+  // Live feed of every commission entry (Firestore "commissions"): it feeds the Commission window.
+  const [commissions, setCommissions] = useState([]);
+  useEffect(() => {
+    return onSnapshot(
+      collection(db, "commissions"),
+      (s) => setCommissions(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
+      (err) => console.error("commissions listener:", err),
+    );
+  }, []);
+
+  // SAVED admin notifications written by the server (a dealer uploads a document, a dealer pays a commission, ...).
+  // They stay until read, so they are in the bell even when this page was closed at that moment.
+  const { markServerNotifsRead, clearServerNotifs } = useAdminNotifications({ setNotifications, setUnreadCount, ring: playNotificationRing });
+  const dealerPayments = useDealerOnlinePayments(activeNav === "dealers"); // Dealers screen: who has connected Razorpay
   const [svcOpen, setSvcOpen] = useState(getDefaultCollapsibleOpen);
   const [telOpen, setTelOpen] = useState(getDefaultCollapsibleOpen);
+  const health = useSystemHealth(activeNav === "system"); // real System Monitor numbers (only while that tab is open)
   const [uptimeOpen, setUptimeOpen] = useState(getDefaultCollapsibleOpen);
   const [templateOpen, setTemplateOpen] = useState(getDefaultCollapsibleOpen);
   const [templateStatsOpen, setTemplateStatsOpen] = useState(getDefaultCollapsibleOpen);
+  const [tplSummary, setTplSummary] = useState(null); // filled by the Email Templates editor: { total, edited, groups, lastUpdated }
+  const [tplGroup, setTplGroup] = useState(""); // sidebar category that filters the editor's list ("" = all)
+  const [tplNote, setTplNote] = useState(false); // the note under the green "new template" button
   const [metricsOpen, setMetricsOpen] = useState(getDefaultCollapsibleOpen);
-  const [filterOpen, setFilterOpen] = useState(getDefaultCollapsibleOpen);
-  const [fleetOpen, setFleetOpen] = useState(getDefaultCollapsibleOpen);
-  const [trendsOpen, setTrendsOpen] = useState(getDefaultCollapsibleOpen);
+  // FIX: filterOpen/fleetOpen/trendsOpen here were dead — shadowed by
+  // re-declarations of the same names further down in their own local
+  // scopes (which is what's actually read in the JSX), so these top-level
+  // copies were pure orphaned state. Removed rather than renamed, since
+  // nothing referenced them.
   const [aboutOpen, setAboutOpen] = useState(getDefaultCollapsibleOpen);
   const [auditOpen, setAuditOpen] = useState(getDefaultCollapsibleOpen);
+  // FIX: the "LOG FILTERS" panel below called setFilterAction(...) without
+  // this state ever existing, which threw a ReferenceError the moment an
+  // admin clicked any filter button. Adding the missing state stops the
+  // crash. NOTE: <AuditLogs /> doesn't currently accept/use this prop —
+  // actually filtering the displayed logs needs that component updated
+  // too (send me admin/AuditLogs.jsx and I'll wire it through properly).
+  const [filterAction, setFilterAction] = useState("");
   const [tamperOpen, setTamperOpen] = useState(getDefaultCollapsibleOpen);
   const [configOpen, setConfigOpen] = useState(getDefaultCollapsibleOpen);
   const [adminOnlyOpen, setAdminOnlyOpen] = useState(getDefaultCollapsibleOpen);
@@ -1346,6 +1501,23 @@ const handleBulkAction = async (action, reason) => {
           adminActionReason: reason,
           cancelledAt: new Date(),
         });
+        // FIX: same bookingAvailability release gap as handleAdminAction
+        // and DealerDashboard.jsx above — bulk cancel bypasses
+        // transitionBookingStatus() too, so the slot was never released.
+        deleteDoc(doc(db, "bookingAvailability", booking.id)).catch((err) =>
+          console.error(`Failed to release bookingAvailability slot for ${booking.id}:`, err),
+        );
+        // FIX: bulk cancel previously sent NO email at all — a customer
+        // whose booking was bulk-cancelled got zero notification, unlike
+        // the single-booking path (handleAdminAction) which always emails.
+        // Reuses the same fixed helper, so both paths stay in sync.
+        if (booking.userEmail) {
+          try {
+            await sendAdminActionEmail({ booking, isCancel: true, subject: "Your QuickWheels Booking Has Been Cancelled", message: reason });
+          } catch (emailErr) {
+            console.error(`Bulk cancel email failed for ${booking.id}:`, emailErr);
+          }
+        }
         successCount++;
       } else if (action === "hold") {
         await updateDoc(doc(db, "bookings", booking.id), {
@@ -1353,6 +1525,14 @@ const handleBulkAction = async (action, reason) => {
           adminActionReason: reason,
           onHoldAt: new Date(),
         });
+        // FIX: same gap as bulk cancel above — no email was ever sent.
+        if (booking.userEmail) {
+          try {
+            await sendAdminActionEmail({ booking, isCancel: false, subject: "Your QuickWheels Booking Is On Hold", message: reason });
+          } catch (emailErr) {
+            console.error(`Bulk hold email failed for ${booking.id}:`, emailErr);
+          }
+        }
         successCount++;
       }
     } catch (err) {
@@ -1379,7 +1559,7 @@ const handleBulkAction = async (action, reason) => {
       else if (action==="delete") { await deleteDoc(doc(db,"users",u.email)); setUsers(users.filter(x=>x.email!==u.email)); showNotification(`User ${u.email} deleted`); }
       else if (action==="make_dealer") { await updateDoc(doc(db,"users",u.email),{ isDealer:true, dealerStatus:"pending", role:"dealer" }); showNotification(`User ${u.email} promoted to dealer (pending approval)`); }
       else if (action==="remove_dealer") { await updateDoc(doc(db,"users",u.email),{ isDealer:false, dealerId:null, dealerStatus:null, role:"user" }); showNotification(`Dealer status removed from ${u.email}`); }
-    } catch(err) { showNotification(`Failed to ${action} user`,"error"); }
+    } catch(err) { console.error(err); showNotification(`Failed to ${action} user`,"error"); }
   };
 
   const handleLocationUpdate = (updatedDealer) => {
@@ -1396,14 +1576,29 @@ async function handleDealerAction(dealer, newStatus) {
   setActionLoading(dealer.id);
   try {
     if (newStatus === "approved") {
-      await updateDoc(doc(db, "dealers", dealer.id), { status: "approved", isActive: true, approvedAt: new Date(), updatedAt: new Date() });
+      await updateDoc(doc(db, "dealers", dealer.id), { status: "approved", isActive: true, updatedAt: new Date() });
+      await setDoc(doc(db, "dealers", dealer.id, "private", "profile"), { approvedAt: new Date() }, { merge: true });
       await updateDoc(doc(db, "users", dealer.ownerEmail), { isDealer: true, dealerId: dealer.id, dealerStatus: "approved", isActive: true, role: "dealer", updatedAt: new Date() });
       if (user) await logAdminAction(user.uid, user.email, `dealer_${newStatus}`, { dealerId: dealer.id, dealerName: dealer.businessName }, dealer.id, "dealer");
+      // FIX: dealer approval/rejection previously updated Firestore and
+      // showed an admin-only toast, but never actually notified the
+      // applicant — they'd only find out by checking their dashboard.
+      try {
+        await sendDealerApprovalEmail({ businessName: dealer.businessName, ownerEmail: dealer.ownerEmail, ownerName: dealer.ownerName });
+      } catch (emailErr) {
+        console.error("Dealer approval email failed:", emailErr);
+      }
       showNotification(`✅ ${dealer.businessName} approved!`, "success");
     } else if (newStatus === "rejected") {
-      await updateDoc(doc(db, "dealers", dealer.id), { status: "rejected", isActive: false, rejectedAt: new Date(), updatedAt: new Date() });
+      await updateDoc(doc(db, "dealers", dealer.id), { status: "rejected", isActive: false, updatedAt: new Date() });
+      await setDoc(doc(db, "dealers", dealer.id, "private", "profile"), { rejectedAt: new Date() }, { merge: true });
       await updateDoc(doc(db, "users", dealer.ownerEmail), { isDealer: false, dealerStatus: "rejected", dealerId: null, role: "user", updatedAt: new Date() });
       if (user) await logAdminAction(user.uid, user.email, `dealer_${newStatus}`, { dealerId: dealer.id, dealerName: dealer.businessName }, dealer.id, "dealer");
+      try {
+        await sendDealerRejectionEmail({ businessName: dealer.businessName, ownerEmail: dealer.ownerEmail, ownerName: dealer.ownerName });
+      } catch (emailErr) {
+        console.error("Dealer rejection email failed:", emailErr);
+      }
       showNotification(`${dealer.businessName} rejected`, "error");
     }
     setSelectedDealer(null);
@@ -1422,11 +1617,21 @@ async function confirmSuspension() {
   setSuspensionLoading(true);
   const dealer = suspensionModal;
   try {
-    await updateDoc(doc(db, "dealers", dealer.id), {
-      status: "suspended", isActive: false, suspendedAt: new Date(), suspendedBy: "Admin",
-      adminActionSubject: suspensionForm.subject, adminActionReason: suspensionForm.reason, updatedAt: new Date(),
-    });
+    await updateDoc(doc(db, "dealers", dealer.id), { status: "suspended", isActive: false, updatedAt: new Date() });
+    // the reason and who suspended are private details (admin and that dealer only)
+    await setDoc(doc(db, "dealers", dealer.id, "private", "profile"), {
+      suspendedAt: new Date(), suspendedBy: "Admin",
+      adminActionSubject: suspensionForm.subject, adminActionReason: suspensionForm.reason,
+    }, { merge: true });
     await updateDoc(doc(db, "users", dealer.ownerEmail), { dealerStatus: "suspended", isActive: false, updatedAt: new Date() });
+    // FIX: suspensionForm.subject/reason were already being collected from
+    // the admin but never actually sent anywhere — the dealer had no way
+    // to know their account was suspended, or why.
+    try {
+      await sendDealerSuspensionEmail({ businessName: dealer.businessName, ownerEmail: dealer.ownerEmail, ownerName: dealer.ownerName, subject: suspensionForm.subject, reason: suspensionForm.reason });
+    } catch (emailErr) {
+      console.error("Dealer suspension email failed:", emailErr);
+    }
     showNotification(`🚫 ${dealer.businessName} suspended`, "error");
     setSuspensionModal(null);
     setSuspensionForm({ subject: "", reason: "" });
@@ -1444,9 +1649,43 @@ async function handleDeleteDealer(dealer) {
     await updateDoc(doc(db, "users", dealer.ownerEmail), { isDealer: false, dealerStatus: null, dealerId: null, role: "user" });
     showNotification(`${dealer.businessName} deleted`, "error");
   } catch (err) {
+    console.error(err);
     showNotification("Delete failed. Try again.", "error");
   }
 }
+
+  // ── Links from alerts: /admin?nav=bookings, /admin?nav=dealers&dealer=ID&view=documents, /admin?open=commission ──
+  const adminLocation = useLocation();
+  const [dealerDeepLink, setDealerDeepLink] = useState(null); // { id, view } waiting for the dealers list to load
+  const [dealerModalTab, setDealerModalTab] = useState(null);
+
+  function applyAdminDeepLink(search) {
+    const p = new URLSearchParams(search);
+    const nav = p.get("nav");
+    if (nav && ADMIN_NAV_IDS.includes(nav)) switchNav(nav);
+    const dealerId = p.get("dealer");
+    if (dealerId) setDealerDeepLink({ id: dealerId, view: p.get("view") === "documents" ? "documents" : null });
+    if (p.get("open") === "commission") setShowCommission(true);
+    const bookingId = p.get("booking");
+    if (nav === "bookings" && bookingId) focusBookingSoon(bookingId); // scroll to that booking
+  }
+  // a click on an item of the admin bell does the same thing as a link, without leaving the page
+  function openBellItem(n) {
+    const link = adminLinkFor(n);
+    const q = link.indexOf("?");
+    applyAdminDeepLink(q >= 0 ? link.slice(q) : "");
+  }
+  useEffect(() => {
+    applyAdminDeepLink(adminLocation.search);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminLocation.search]);
+  useEffect(() => {
+    if (!dealerDeepLink || dealers.length === 0) return;
+    const found = dealers.find((x) => x.id === dealerDeepLink.id);
+    if (found) { setDealerModalTab(dealerDeepLink.view); setSelectedDealer(found); }
+    setDealerDeepLink(null);
+  }, [dealerDeepLink, dealers]);
+  useEffect(() => { if (!selectedDealer) setDealerModalTab(null); }, [selectedDealer]);
 
   function showNotification(message, type="success") {
     setNotification({ message, type, visible:true });
@@ -1477,6 +1716,8 @@ async function handleDeleteDealer(dealer) {
         const data = snap.docs.map(d=>({ id:d.id,...d.data() }));
         if (isFirstLoad.current) {
           isFirstLoad.current = false; bookingsRef.current = data.map(b=>b.id);
+          extDaysRef.current = Object.fromEntries(data.map(b=>[b.id, b.extensionDays||0]));
+          adminSeenRef.current = Object.fromEntries(data.map(b=>[b.id, adminWatch(b)]));
           setBookings(data); recalc(data); setLoading(false); return;
         }
         const prev = new Set(bookingsRef.current||[]);
@@ -1486,14 +1727,46 @@ async function handleDeleteDealer(dealer) {
           setNotifications(p=>[...notifs,...p]);
           setUnreadCount(p=>p+newOnes.length);
         }
+        // A customer extended a trip (extendBooking raised extensionDays on an existing booking).
+        const extNotifs = [];
+        for (const b of data) {
+          const seen = extDaysRef.current[b.id];
+          const now = b.extensionDays || 0;
+          if (seen !== undefined && now > seen) {
+            extNotifs.push({ id:Date.now()+Math.random(), type:"extension", carModel:b.carModel, user:b.userName||b.userEmail, bookingId:b.bookingId, days:now-seen, newDropoff:b.dropoffDate, charge:b.extensionCost, timestamp:new Date(), read:false });
+          }
+          extDaysRef.current[b.id] = now;
+        }
+        if (extNotifs.length>0) {
+          setNotifications(p=>[...extNotifs,...p]);
+          setUnreadCount(p=>p+extNotifs.length);
+        }
+        // Other important changes: cancelled, no-show, declined, completed, online payment, refund, late return.
+        const evtNotifs = [];
+        for (const b of data) {
+          const seen = adminSeenRef.current[b.id];
+          if (seen) evtNotifs.push(...adminEventsFor(b, seen));
+          adminSeenRef.current[b.id] = adminWatch(b);
+        }
+        if (evtNotifs.length>0) {
+          setNotifications(p=>[...evtNotifs,...p]);
+          setUnreadCount(p=>p+evtNotifs.length);
+        }
+        if (newOnes.length>0 || extNotifs.length>0 || evtNotifs.length>0) playNotificationRing();
         bookingsRef.current = data.map(b=>b.id);
         setBookings(data); recalc(data); setLoading(false);
       },
       err => { console.error(err); setLoading(false); }
     );
     getDocs(collection(db,"users")).then(s=>setUsers(s.docs.map(d=>({ id:d.id, email:d.id,...d.data() })))).catch(console.error);
-    getDocs(collection(db,"reviews")).then(s=>setReviews(s.docs.map(d=>({ id:d.id,...d.data() })))).catch(()=>{});
-    getDocs(collection(db,"dealers")).then(s=>setDealers(s.docs.map(d=>({ id:d.id,...d.data() })))).catch(console.error);
+    // reviews now arrive live via the onSnapshot effect next to the `reviews` state
+    loadDealersWithPrivate().then(setDealers).catch(console.error);
+    // FIX: `cars` state existed and was already read by the "Total Cars"
+    // stat, DemandAnalytics, and ExportReports — but nothing ever called
+    // setCars, so it was permanently stuck at its initial empty array.
+    // collectionGroup fetches every dealer's cars subcollection in one
+    // query, mirroring how "dealers" and "users" are loaded above.
+    getDocs(collectionGroup(db,"cars")).then(s=>setCars(s.docs.map(d=>({ id:d.id,...d.data() })))).catch(console.error);
     return () => unsub();
   }, []);
 
@@ -1502,9 +1775,58 @@ async function handleDeleteDealer(dealer) {
     const lm=cm===0?11:cm-1, ly=cm===0?cy-1:cy;
     const cmb=data.filter(b=>{const d=b.createdAt?.toDate();return d&&d.getMonth()===cm&&d.getFullYear()===cy;});
     const lmb=data.filter(b=>{const d=b.createdAt?.toDate();return d&&d.getMonth()===lm&&d.getFullYear()===ly;});
-    const cmr=cmb.reduce((s,b)=>s+(b.total||0),0), lmr=lmb.reduce((s,b)=>s+(b.total||0),0);
-    const cav=cmb.length>0?cmr/cmb.length:0, lav=lmb.length>0?lmr/lmb.length:0;
+    // Revenue counts only trips that really started (same rule as the dealer screens), dated by pickup.
+    const inMonth=(b,m,y)=>{const d=revenueDate(b);return isRevenueBooking(b)&&d&&d.getMonth()===m&&d.getFullYear()===y;};
+    const cmrb=data.filter(b=>inMonth(b,cm,cy)), lmrb=data.filter(b=>inMonth(b,lm,ly));
+    const cmr=sumRevenueUsd(cmrb), lmr=sumRevenueUsd(lmrb);
+    const cav=cmrb.length>0?cmr/cmrb.length:0, lav=lmrb.length>0?lmr/lmrb.length:0;
     setStats({ revenue:lmr===0?100:((cmr-lmr)/lmr)*100, monthlyRevenue:lmr===0?100:((cmr-lmr)/lmr)*100, bookings:lmb.length===0?100:((data.length-lmb.length)/lmb.length)*100, users:0, avgValue:lav===0?100:((cav-lav)/lav)*100, avgDays:0 });
+  }
+
+  // Shared by handleAdminAction (single-booking cancel/hold) and
+  // handleBulkAction (bulk cancel/hold, which previously sent NO email
+  // at all — a customer whose booking was bulk-cancelled by an admin got
+  // zero notification). Pulled out here so both paths use one fixed,
+  // currency-correct implementation instead of drifting apart again.
+  async function sendAdminActionEmail({ booking, isCancel, subject, message }) {
+    await emailjs.send(
+      EMAILJS_SERVICE_ID,
+      EMAILJS_RECEIPT_ID,
+      {
+        email: booking.userEmail,
+        email_subject: subject,
+        header_color: isCancel ? "linear-gradient(135deg,#7f0000,#ff4d4d)" : "linear-gradient(135deg,#7f4a00,#ffa500)",
+        header_subtitle: isCancel ? "Booking Cancelled" : "Booking On Hold",
+        email_icon: isCancel ? "❌" : "⏸️",
+        greeting: `Hi, ${booking.userName || booking.userEmail}!`,
+        email_subtitle: subject,
+        admin_message: message,
+        admin_message_bg: isCancel ? "#fff5f5" : "#fffbf0",
+        admin_message_border: isCancel ? "4px solid #ff4d4d" : "4px solid #ffa500",
+        admin_message_padding: "20px 24px",
+        admin_message_margin: "0 0 24px",
+        details_title: "Booking Details",
+        car_model: booking.carModel,
+        pickup: booking.pickup,
+        dropoff: booking.dropoff,
+        date_label: "Pickup Date",
+        date_value: booking.pickupDate || booking.date,
+        extra_label: "📅 Return Date",
+        extra_value: booking.dropoffDate || "—",
+        amount_label: "Total",
+        total: (booking.totalDisplayed ?? booking.total ?? 0).toFixed(2),
+        addons_display: "none",
+        addons: "",
+        days: "",
+        car_total: "",
+        addons_total: "",
+        footer_message: "Contact us at quickwheels.support@gmail.com",
+        booking_id: booking.bookingId,
+        currency: booking.currency || "USD",
+        currency_symbol: booking.currencySymbol || "$",
+      },
+      EMAILJS_PUBLIC_KEY,
+    );
   }
 
   async function handleAdminAction() {
@@ -1514,10 +1836,23 @@ async function handleDeleteDealer(dealer) {
       const isReject=adminType==="reject", isCancel=adminType==="cancel";
       const ns = isReject||isCancel ? "cancelled" : "on_hold";
       await updateDoc(doc(db,"bookings",adminModal.id),{ status:ns, adminActionAt:new Date(), adminActionReason:adminForm.message, adminActionSubject:adminForm.subject, ...(isCancel||isReject?{cancelledBy:"admin"}:{}) });
+      // FIX: same bookingAvailability release gap as DealerDashboard.jsx's
+      // handleBookingAction — this writes directly via updateDoc(),
+      // bypassing bookingStatus.js's transitionBookingStatus(), so the
+      // availability slot was never released on admin cancel/reject,
+      // leaving the car blocked for other customers until the original
+      // dropoff date passed.
+      if (isReject || isCancel) {
+        deleteDoc(doc(db, "bookingAvailability", adminModal.id)).catch((err) =>
+          console.error("Failed to release bookingAvailability slot:", err),
+        );
+      }
       if (isReject) {
-        await sendRejectionEmail({ name:adminModal.userName||adminModal.userEmail, email:adminModal.userEmail, carModel:adminModal.carModel, pickup:adminModal.pickup, dropoff:adminModal.dropoff, days:adminModal.days, total:adminModal.total, bookingId:adminModal.bookingId, reason:adminForm.message, currency:adminModal.currency||"USD", currencySymbol:adminModal.currencySymbol||"$" });
+        // FIX: total was the raw USD figure sent alongside the real
+        // currency/currencySymbol — same mismatch fixed everywhere else.
+        await sendRejectionEmail({ name:adminModal.userName||adminModal.userEmail, email:adminModal.userEmail, carModel:adminModal.carModel, pickup:adminModal.pickup, dropoff:adminModal.dropoff, days:adminModal.days, total:adminModal.totalDisplayed ?? adminModal.total, bookingId:adminModal.bookingId, reason:adminForm.message, currency:adminModal.currency||"USD", currencySymbol:adminModal.currencySymbol||"$" });
       } else {
-        await emailjs.send(EMAILJS_SERVICE_ID, EMAILJS_RECEIPT_ID, { email:adminModal.userEmail, email_subject:adminForm.subject, header_color:isCancel?"linear-gradient(135deg,#7f0000,#ff4d4d)":"linear-gradient(135deg,#7f4a00,#ffa500)", header_subtitle:isCancel?"Booking Cancelled":"Booking On Hold", email_icon:isCancel?"❌":"⏸️", greeting:`Hi, ${adminModal.userName||adminModal.userEmail}!`, email_subtitle:adminForm.subject, admin_message:adminForm.message, admin_message_bg:isCancel?"#fff5f5":"#fffbf0", admin_message_border:isCancel?"4px solid #ff4d4d":"4px solid #ffa500", admin_message_padding:"20px 24px", admin_message_margin:"0 0 24px", details_title:"Booking Details", car_model:adminModal.carModel, pickup:adminModal.pickup, dropoff:adminModal.dropoff, date_label:"Pickup Date", date_value:adminModal.pickupDate||adminModal.date, extra_label:"📅 Return Date", extra_value:adminModal.dropoffDate||"—", amount_label:"Total", total:`${adminModal.currencySymbol||"$"}${adminModal.total} ${adminModal.currency||"USD"}`, addons_display:"none", addons:"", days:"", car_total:"", addons_total:"", footer_message:"Contact us at quickwheels.support@gmail.com", booking_id:adminModal.bookingId }, EMAILJS_PUBLIC_KEY);
+        await sendAdminActionEmail({ booking: adminModal, isCancel, subject: adminForm.subject, message: adminForm.message });
       }
       const upd = { ...adminModal, status:ns, ...(isCancel||isReject?{cancelledBy:"admin"}:{}), adminActionReason:adminForm.message };
       setBookings(p=>p.map(b=>b.id===adminModal.id?upd:b));
@@ -1533,10 +1868,46 @@ async function handleDeleteDealer(dealer) {
     if (approvingId===booking.id) return;
     setApprovingId(booking.id);
     try {
+      // FIX: this action previously confirmed a booking unconditionally —
+      // it never checked whether the car was still actually available. A
+      // car marked under_maintenance/cleaning/unavailable (or otherwise
+      // isAvailable: false) AFTER the booking request came in but BEFORE
+      // approval could still get approved, and the customer would get a
+      // confirmation email for a car they can't actually pick up. Same
+      // check as bookingCreationService.js's creation-time transaction and
+      // DealerDashboard.jsx's handleBookingAction, applied here too.
+      if (booking.dealerId && booking.carId) {
+        const carSnap = await getDoc(doc(db, "dealers", booking.dealerId, "cars", booking.carId));
+        if (!carSnap.exists()) {
+          showNotification("❌ Cannot confirm — this vehicle no longer exists.", "error");
+          setApprovingId(null);
+          return;
+        }
+        if (carSnap.data().isAvailable === false) {
+          showNotification("❌ Cannot confirm — this vehicle is currently marked unavailable (maintenance/cleaning/etc).", "error");
+          setApprovingId(null);
+          return;
+        }
+      }
       await updateDoc(doc(db,"bookings",booking.id),{ status:"confirmed", approvedAt:new Date(), approvedByAdmin:true });
-      createPaymentRecord({ ...booking, status: "confirmed" }).catch(err => console.error("Payment record creation failed:", err));
+      // FIX: createPaymentRecord() used to fire right here at approval
+      // time — before any money changed hands, and this was also the
+      // exact source of the earlier "Payment record creation failed:
+      // Missing or insufficient permissions" error, since the ledger
+      // entry was being created before the booking had a dealer-confirmed
+      // payment to actually ledger. Moved to PickupVerificationModal.jsx,
+      // firing only once the dealer explicitly confirms payment was
+      // received during physical handover — matches the app's own
+      // "pay at pickup" design.
       if (user) await logAdminAction(user.uid,user.email,"booking_approved",{ bookingId:booking.id, carModel:booking.carModel },booking.id,"booking");
-      await sendApprovalEmail({ name:booking.userName||booking.userEmail, email:booking.userEmail, carModel:booking.carModel, pickup:booking.pickup, dropoff:booking.dropoff, days:booking.days, tripType:booking.tripType||"One Way", carTotal:booking.carTotal||booking.total, addonsTotal:booking.addonsTotal||0, total:booking.total, bookingId:booking.bookingId, addons:booking.addons||[], currency:booking.currency||"USD", currencySymbol:booking.currencySymbol||"$" });
+      // FIX: was sending raw USD carTotal/addonsTotal/total alongside the
+      // customer's real currency/currencySymbol — same mismatch fixed in
+      // Payment.jsx/Profile.jsx/statusScheduler.js. Converts using the
+      // rate locked in at booking time.
+      {
+        const approveRate = booking.exchangeRateAtBooking || 1;
+        await sendApprovalEmail({ name:booking.userName||booking.userEmail, email:booking.userEmail, carModel:booking.carModel, pickup:booking.pickup, dropoff:booking.dropoff, days:booking.days, tripType:booking.tripType||"One Way", carTotal:(booking.carTotal||booking.total||0)*approveRate, addonsTotal:(booking.addonsTotal||0)*approveRate, total:booking.totalDisplayed ?? (booking.total||0)*approveRate, bookingId:booking.bookingId, addons:booking.addons||[], currency:booking.currency||"USD", currencySymbol:booking.currencySymbol||"$" });
+      }
       showNotification("✅ Booking approved and email sent!");
       const updatedBooking = { ...booking, status:"confirmed", approvedAt:new Date(), approvedByAdmin:true };
       setBookings(p=>p.map(b=>b.id===booking.id?updatedBooking:b));
@@ -1604,36 +1975,19 @@ async function handleDeleteDealer(dealer) {
     finally { setLoading(false); }
   }
 
-  function downloadReceipt(booking) {
-    const d=new jsPDF();
-    d.setFillColor(4,0,255); d.rect(0,0,210,30,"F");
-    d.setTextColor(255,255,255); d.setFontSize(20); d.setFont("helvetica","bold");
-    d.text("QuickWheels",20,18); d.setFontSize(10); d.text("Booking Receipt",150,18);
-    d.setTextColor(0,0,0); d.setFontSize(12); d.setFont("helvetica","bold");
-    d.text(`Booking ID: ${booking.bookingId}`,20,45); d.text(`Date: ${booking.date}`,20,55);
-    d.setDrawColor(4,0,255); d.line(20,62,190,62);
-    [["Vehicle:",booking.carModel],["Pickup:",booking.pickup],["Drop-off:",booking.dropoff],["Duration:",`${booking.days} days`]].forEach(([l,v],i)=>{
-      d.setFont("helvetica","normal"); d.setFontSize(11); d.text(l,20,75+13*i); d.setFont("helvetica","bold"); d.text(String(v||""),80,75+13*i);
-    });
-    d.setDrawColor(200,200,200); d.line(20,125,190,125);
-    d.setFont("helvetica","bold"); d.setFontSize(13); d.text("Total Amount:",20,140);
-    d.setTextColor(4,0,255); d.text(`$${booking.total} USD`,80,140);
-    d.setTextColor(150,150,150); d.setFontSize(9); d.setFont("helvetica","normal");
-    d.text("Thank you for choosing QuickWheels!",20,270); d.text("For support: quickwheels.support@gmail.com",20,278);
-    d.save(`QuickWheels-Receipt-${booking.bookingId}.pdf`);
-  }
+  // (receipt PDF now comes from src/utils/receiptPdf.js)
 
-  const totalRevenue   = bookings.reduce((s,b)=>s+(b.total||0),0);
-  const monthlyRevenue = bookings.filter(b=>{ const d=b.createdAt?.toDate(),n=new Date(); return d&&d.getMonth()===n.getMonth()&&d.getFullYear()===n.getFullYear(); }).reduce((s,b)=>s+(b.total||0),0);
+  const totalRevenue   = sumRevenueUsd(bookings);
+  const monthlyRevenue = sumRevenueUsd(bookings.filter(b=>{ const d=revenueDate(b),n=new Date(); return d&&d.getMonth()===n.getMonth()&&d.getFullYear()===n.getFullYear(); }));
   const popularCars      = Object.entries(bookings.reduce((a,b)=>{ a[b.carModel]=(a[b.carModel]||0)+1; return a; },{})).sort((a,b)=>b[1]-a[1]);
   const popularLocations = Object.entries(bookings.reduce((a,b)=>{ a[b.pickup]=(a[b.pickup]||0)+1; return a; },{})).sort((a,b)=>b[1]-a[1]);
-  const avgVal = bookings.length>0?totalRevenue/bookings.length:0;
+  const avgVal = countRevenueBookings(bookings)>0?totalRevenue/countRevenueBookings(bookings):0;
   const avgDur = bookings.length>0?bookings.reduce((s,b)=>s+(b.days||0),0)/bookings.length:0;
   const uniqueDates = [...new Set(bookings.map(b=>b.date).filter(Boolean))].sort();
 
   const filtered = bookings.filter(b => {
     const s = searchTerm.toLowerCase();
-    return (!searchTerm||b.carModel?.toLowerCase().includes(s)||b.bookingId?.toLowerCase().includes(s)||b.pickup?.toLowerCase().includes(s)||b.userEmail?.toLowerCase().includes(s)) && (!filterCar||b.carModel?.toLowerCase().includes(filterCar.toLowerCase())) && (!filterDate||b.date===filterDate) && (!filterStatus||b.status===filterStatus||(filterStatus==="cancelled_dealer"&&b.status==="cancelled"&&b.cancelledBy==="dealer")||(filterStatus==="cancelled_admin"&&b.status==="cancelled"&&b.cancelledBy==="admin")||(filterStatus==="cancelled_user"&&b.status==="cancelled"&&b.cancelledBy==="user"));
+    return (!searchTerm||b.carModel?.toLowerCase().includes(s)||b.bookingId?.toLowerCase().includes(s)||b.pickup?.toLowerCase().includes(s)||b.userEmail?.toLowerCase().includes(s)) && (!filterCar||b.carModel?.toLowerCase().includes(filterCar.toLowerCase())) && (!filterDate||b.date===filterDate) && (!filterStatus||normalizeBookingStatus(b)===filterStatus||(filterStatus==="cancelled_dealer"&&b.status==="cancelled"&&b.cancelledBy==="dealer")||(filterStatus==="cancelled_admin"&&b.status==="cancelled"&&b.cancelledBy==="admin")||(filterStatus==="cancelled_user"&&b.status==="cancelled"&&b.cancelledBy==="user"));
   });
   const sorted = [...filtered].sort((a,b) => {
   if (sortBy==="newest") return new Date(b.createdAt?.toDate())-new Date(a.createdAt?.toDate());
@@ -1650,7 +2004,7 @@ const filteredUserBookings = userBookings.filter(b => {
   return (!searchTerm||b.carModel?.toLowerCase().includes(s)||b.bookingId?.toLowerCase().includes(s)||b.pickup?.toLowerCase().includes(s)||b.userEmail?.toLowerCase().includes(s))
     && (!filterCar||b.carModel?.toLowerCase().includes(filterCar.toLowerCase()))
     && (!filterDate||b.date===filterDate)
-    && (!filterStatus||b.status===filterStatus||(filterStatus==="cancelled_dealer"&&b.status==="cancelled"&&b.cancelledBy==="dealer")||(filterStatus==="cancelled_admin"&&b.status==="cancelled"&&b.cancelledBy==="admin")||(filterStatus==="cancelled_user"&&b.status==="cancelled"&&b.cancelledBy==="user"));
+    && (!filterStatus||normalizeBookingStatus(b)===filterStatus||(filterStatus==="cancelled_dealer"&&b.status==="cancelled"&&b.cancelledBy==="dealer")||(filterStatus==="cancelled_admin"&&b.status==="cancelled"&&b.cancelledBy==="admin")||(filterStatus==="cancelled_user"&&b.status==="cancelled"&&b.cancelledBy==="user"));
 });
 const sortedUserBookings = [...filteredUserBookings].sort((a,b) => {
   if (sortBy==="newest") return new Date(b.createdAt?.toDate())-new Date(a.createdAt?.toDate());
@@ -1677,7 +2031,7 @@ const userBookingsUniqueDates = [...new Set(userBookings.map(b=>b.date).filter(B
     return (
       <button
         onClick={() => {
-          if (item.id==="notifications") { setUnreadCount(0); setNotifications(p=>p.map(n=>({...n,read:true}))); }
+          if (item.id==="notifications") { markServerNotifsRead(); setUnreadCount(0); setNotifications(p=>p.map(n=>({...n,read:true}))); }
           switchNav(item.id); setMobileSidebarOpen(false);
         }}
         style={{ display:"flex", alignItems:"center", gap:"14px", width:"100%", padding:"12px 16px", borderRadius:"14px", border:"none", cursor:"pointer", fontFamily:"Quicksand,sans-serif", fontSize:"14px", fontWeight:isActive?"700":"500", color:isActive?"#fff":"rgba(255,255,255,0.45)", background:isActive?"linear-gradient(90deg,rgba(147,51,234,0.14),rgba(147,51,234,0.02))":"transparent", boxShadow:isActive?"inset 3px 0 0 #9333ea":"none", transition:"all 0.25s", marginBottom:"4px", textAlign:"left", position:"relative", boxSizing:"border-box", overflow:"hidden" }}
@@ -1698,7 +2052,10 @@ const userBookingsUniqueDates = [...new Set(userBookings.map(b=>b.date).filter(B
   }
 
   function BookingCard({ booking, showUser=true, isSelected=false, onSelect=null }) {
+  const { moneyFrom } = useMoney();
     const [noteExpanded, setNoteExpanded] = useState(false);
+    const [showReport, setShowReport] = useState(false);
+    const hasReportData = !!(booking.pickupInspected || booking.returnInspected);
     const effKey   = getEffectiveStatus(booking);
     const sc       = STATUS_MAP[effKey]||STATUS_MAP.confirmed;
     const isPending   = (booking.status==="pending_approval"||booking.status==="dealer_confirmed")&&booking.status!=="cancelled";
@@ -1709,7 +2066,7 @@ const userBookingsUniqueDates = [...new Set(userBookings.map(b=>b.date).filter(B
     const noteTrunc   = noteText.length>80;
 
     return (
-      <div className="admin-booking-card" style={{ background:"rgba(255,255,255,0.025)", border:"1px solid rgba(255,255,255,0.07)", borderLeft:`3px solid ${sc.color}`, borderRadius:"14px", padding:"16px 20px", transition:"all 0.25s ease", position:"relative", ...(isSelected&&{background:"rgba(147,51,234,0.06)",borderColor:"#9333ea"}) }}
+      <div className="admin-booking-card" id={`bk-${booking.id}`} style={{ background:"rgba(255,255,255,0.025)", border:"1px solid rgba(255,255,255,0.07)", borderLeft:`3px solid ${sc.color}`, borderRadius:"14px", padding:"16px 20px", transition:"all 0.25s ease", position:"relative", ...(isSelected&&{background:"rgba(147,51,234,0.06)",borderColor:"#9333ea"}) }}
         onMouseEnter={e=>{e.currentTarget.style.background="rgba(255,255,255,0.045)";e.currentTarget.style.transform="translateY(-1px)";e.currentTarget.style.boxShadow="0 8px 24px rgba(0,0,0,0.25)";}}
         onMouseLeave={e=>{e.currentTarget.style.background="rgba(255,255,255,0.025)";e.currentTarget.style.transform="translateY(0)";e.currentTarget.style.boxShadow="none";}}
       >
@@ -1758,27 +2115,108 @@ const userBookingsUniqueDates = [...new Set(userBookings.map(b=>b.date).filter(B
                 {isPending && <PendingCountdown booking={booking} />}
               </div>
               <p style={{ margin:0, color:"rgba(255,255,255,0.28)", fontSize:"11px", fontFamily:"monospace" }}>#{booking.bookingId}</p>
-              {booking.dealerBusinessName && (
-                <p style={{ margin:"2px 0 0", color:"rgba(168,85,247,0.7)", fontSize:"11px", display: "flex", alignItems: "center", gap: "4px" }}>
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                    <rect x="4" y="2" width="16" height="20" rx="2" ry="2" />
-                    <line x1="9" y1="22" x2="9" y2="16" />
-                    <line x1="15" y1="22" x2="15" y2="16" />
-                    <line x1="9" y1="16" x2="15" y2="16" />
-                    <path d="M8 6h8M8 10h8" />
-                  </svg>
-                  {booking.dealerBusinessName}
-                </p>
-              )}
+              {(() => {
+                const dl = dealers.find((d) => d.id === booking.dealerId);
+                const name = (dl && dl.businessName) || booking.dealerBusinessName || booking.dealerId;
+                return name ? (
+                  <div style={{ margin: "4px 0 0", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    <span style={{ color: "rgba(168,85,247,0.8)", fontSize: "11px", fontWeight: "600" }}>Dealer: {name}</span>
+                    {dl && (
+                      <button
+                        onClick={(e) => { e.stopPropagation(); setSelectedDealer(dl); }}
+                        style={{ padding: "2px 9px", borderRadius: "6px", border: "1px solid rgba(168,85,247,0.35)", background: "rgba(168,85,247,0.1)", color: "#a855f7", fontSize: "10px", fontWeight: "700", cursor: "pointer" }}
+                      >
+                        View Dealer
+                      </button>
+                    )}
+                  </div>
+                ) : null;
+              })()}
             </div>
             <div style={{ display:"flex", alignItems:"center", gap:"10px", flexShrink:0 }}>
               <div style={{ textAlign:"right" }}>
-                <p style={{ margin:0, color:totalColor(effKey), fontWeight:"800", fontSize:"17px", lineHeight:1 }}>${booking.total?.toLocaleString()}</p>
-                <p style={{ margin:"2px 0 0", color:"rgba(255,255,255,0.28)", fontSize:"9px", fontWeight:"700", letterSpacing:"0.05em" }}>TOTAL</p>
+                <p style={{ margin:0, color:totalColor(effKey), fontWeight:"800", fontSize:"17px", lineHeight:1 }}>{moneyFrom(booking.finalAmount ?? booking.totalDisplayed ?? booking.total, booking)}</p>
+                <p style={{ margin:"2px 0 0", color:"rgba(255,255,255,0.28)", fontSize:"9px", fontWeight:"700", letterSpacing:"0.05em" }}>{booking.extraCharges?.total > 0 ? "FINAL TOTAL" : "TOTAL"}</p>
               </div>
               <button className="booking-receipt-btn" onClick={() => downloadReceipt(booking)} style={{ background:"rgba(147,51,234,0.08)", border:"1px solid rgba(147,51,234,0.25)", borderRadius:"7px", padding:"6px 12px", cursor:"pointer", color:"#a855f7", fontSize:"11px", fontFamily:"Quicksand", fontWeight:"700" }}>RECEIPT</button>
             </div>
           </div>
+          {(() => {
+            const fp = getFlowProgress(booking);
+            return fp ? (
+              <div style={{ display: "flex", gap: "4px", marginBottom: "12px" }} title={sc.label}>
+                {fp.steps.map((st) => (
+                  <div key={st.status} title={st.label} style={{ flex: 1, height: "4px", borderRadius: "2px", background: st.done ? "#22c55e" : st.current ? "#a855f7" : "rgba(255,255,255,.1)" }} />
+                ))}
+              </div>
+            ) : null;
+          })()}
+          {booking.onlineDeposit?.status === "paid" && (() => {
+            const rf = booking.onlineDeposit.refund;
+            const refunded = rf && rf.status === "initiated";
+            const failed = rf && rf.status === "failed";
+            const color = refunded ? "#3b82f6" : failed ? "#ef4444" : "#22c55e";
+            const rgb = refunded ? "59,130,246" : failed ? "239,68,68" : "34,197,94";
+            let label = `✓ Deposit paid online · ${moneyFrom(booking.onlineDeposit.paidAmount, booking)}`;
+            if (refunded) label = `↺ Deposit refunded · ${moneyFrom(rf.amount, booking)}`;
+            else if (rf && rf.status === "processing") label = "↺ Deposit refund in progress";
+            else if (failed) label = "⚠ Deposit refund failed - needs follow-up";
+            else if (rf && rf.status === "none") label = "✓ Deposit paid online · fully used for charges";
+            return (
+              <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", padding: "7px 12px", margin: "0 8px 12px 0", borderRadius: "10px", background: `rgba(${rgb},0.08)`, border: `1px solid rgba(${rgb},0.28)`, color, fontSize: "11px", fontWeight: "800" }}>
+                <span>{label}</span>
+              </div>
+            );
+          })()}
+          <PaymentReceipts bookingId={booking.id} role="admin" />
+          {booking.onlinePayment?.status === "paid" && (() => {
+            const rf = booking.onlinePayment.refund;
+            const refunded = rf && rf.status === "initiated";
+            const failed = rf && rf.status === "failed";
+            const color = refunded ? "#3b82f6" : failed ? "#ef4444" : "#22c55e";
+            const rgb = refunded ? "59,130,246" : failed ? "239,68,68" : "34,197,94";
+            let label = `✓ Rental paid online · ${moneyFrom(booking.onlinePayment.paidAmount, booking)}`;
+            if (refunded) label = `↺ Refunded · ${moneyFrom(rf.amount, booking)} (${Math.round((rf.rate || 0) * 100)}%)`;
+            else if (rf && rf.status === "processing") label = "↺ Refund in progress";
+            else if (failed) label = "⚠ Refund failed - needs follow-up";
+            else if (rf && rf.status === "none") label = "✓ Paid online · no refund (cancelled too late)";
+            return (
+              <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap", padding: "7px 12px", marginBottom: "12px", borderRadius: "10px", background: `rgba(${rgb},0.08)`, border: `1px solid rgba(${rgb},0.28)`, color, fontSize: "11px", fontWeight: "800" }}>
+                <span>{label}</span>
+                {booking.onlinePayment.paymentId && (
+                  <span style={{ color: "rgba(255,255,255,0.35)", fontWeight: "600" }}>ref …{String(booking.onlinePayment.paymentId).slice(-6)}</span>
+                )}
+              </div>
+            );
+          })()}
+          {/* Extra charges from return inspection — visible to admin the
+              same way as customer/dealer views. Written by
+              ReturnVerificationModal.jsx's handleReleaseDeposit. */}
+          {booking.extraCharges?.total > 0 && (
+            <div style={{ padding:"10px 14px", marginBottom:"12px", borderRadius:"10px", background:"rgba(245,158,11,0.06)", border:"1px solid rgba(245,158,11,0.2)" }}>
+              <p style={{ margin:"0 0 6px", fontWeight:"800", fontSize:"10px", letterSpacing:"0.06em", color:"#f59e0b", textTransform:"uppercase" }}>
+                ⚠️ Extra Charges Applied — {moneyFrom(booking.extraCharges.total, booking)}
+              </p>
+              <div style={{ display:"flex", flexWrap:"wrap", gap:"5px", marginBottom: hasOutstandingBalance(booking) ? "6px" : 0 }}>
+                {[
+                  ["Extra Mileage", booking.extraCharges.mileage],
+                  ["Fuel Refill", booking.extraCharges.fuel],
+                  ["Damage", booking.extraCharges.damages],
+                  ["Cleaning", booking.extraCharges.cleaning],
+                  ["Late Return", booking.extraCharges.lateReturn], ["Extension", booking.extraCharges.extension],
+                ].filter(([, amt]) => amt > 0).map(([label, amt]) => (
+                  <span key={label} style={{ padding:"2px 9px", borderRadius:"20px", fontSize:"10px", fontWeight:"600", color:"#f59e0b", background:"rgba(245,158,11,0.1)", border:"1px solid rgba(245,158,11,0.2)" }}>
+                    {label}: {moneyFrom(amt, booking, { decimals: 2, fixed: true })}
+                  </span>
+                ))}
+              </div>
+              {hasOutstandingBalance(booking) && (
+                <p style={{ margin:0, fontSize:"11px", color:"#ef4444", fontWeight:"700" }}>
+                  Balance still owed: {moneyFrom(booking.remainingBalanceDue, booking)} (exceeded security deposit)
+                </p>
+              )}
+            </div>
+          )}
           <div className="booking-card-meta-grid" style={{ display:"grid", gridTemplateColumns:showUser?"1fr 1fr 1fr":"1fr 1fr", gap:"8px", padding:"10px 0", borderTop:"1px solid rgba(255,255,255,0.05)", borderBottom:"1px solid rgba(255,255,255,0.05)", marginBottom:"12px" }}>
             <div>
               <p style={{ margin:"0 0 2px", color:"rgba(255,255,255,0.28)", fontSize:"9px", fontWeight:"700", letterSpacing:"0.08em" }}>ROUTE</p>
@@ -1876,7 +2314,16 @@ const userBookingsUniqueDates = [...new Set(userBookings.map(b=>b.date).filter(B
               </PermissionGuard>
             </div>
           )}
+          {/* View Report: independent of status so it stays available after completion */}
+          {hasReportData && (
+            <button onClick={() => setShowReport(true)} style={{ padding:"7px 14px", borderRadius:"8px", background:"rgba(255,255,255,0.05)", border:"1px solid rgba(255,255,255,0.15)", color:"#fff", cursor:"pointer", fontSize:"11px", fontFamily:"Quicksand", fontWeight:"700" }}>
+              📋 View Report
+            </button>
+          )}
         </div>
+        {showReport && (
+          <InspectionReportViewer booking={booking} viewerRole="admin" onClose={() => setShowReport(false)} />
+        )}
       </div>
     );
   }
@@ -1919,16 +2366,16 @@ function CarAnalyticsSection({ bookings, dealers }) {
   
   /* Glass morphism sidebar */
   .fleet-sidebar {
-    background: rgba(10, 10, 20, 0.3) !important;
-    backdrop-filter: blur(12px) !important;
-    -webkit-backdrop-filter: blur(12px) !important;
-    border-right: 1px solid rgba(255, 255, 255, 0.05) !important;
+    background: transparent !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    border-right: none !important;
   }
   
   .fleet-sidebar-header {
-    background: linear-gradient(180deg, rgba(10,10,20,0.92) 0%, rgba(10,10,20,0.7) 80%, rgba(10,10,20,0) 100%) !important;
-    backdrop-filter: blur(12px) !important;
-    -webkit-backdrop-filter: blur(12px) !important;
+    background: transparent !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
   }
   
   /* Glass morphism for car cards */
@@ -2783,16 +3230,16 @@ function LocationsSection({ bookings }) {
 
         /* Glass morphism sidebar */
         .locations-sidebar {
-          background: rgba(10, 10, 20, 0.3) !important;
-          backdrop-filter: blur(12px) !important;
-          -webkit-backdrop-filter: blur(12px) !important;
-          border-right: 1px solid rgba(255, 255, 255, 0.05) !important;
+          background: transparent !important;
+          backdrop-filter: none !important;
+          -webkit-backdrop-filter: none !important;
+          border-right: none !important;
         }
         
         .locations-sidebar-header {
-          background: linear-gradient(180deg, rgba(10,10,20,0.92) 0%, rgba(10,10,20,0.7) 80%, rgba(10,10,20,0) 100%) !important;
-          backdrop-filter: blur(12px) !important;
-          -webkit-backdrop-filter: blur(12px) !important;
+          background: transparent !important;
+          backdrop-filter: none !important;
+          -webkit-backdrop-filter: none !important;
         }
 
         @media (max-width: 768px) {
@@ -3097,13 +3544,9 @@ function LocationsSection({ bookings }) {
   );
 }
 
-function fmt(n, prefix = "$") {
-  if (n >= 100000) return `${prefix}${(n / 100000).toFixed(1)}L`;
-  if (n >= 1000)   return `${prefix}${(n / 1000).toFixed(1)}K`;
-  return `${prefix}${Math.round(n)}`;
-}
 
 function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
+  const { money } = useMoney();
   return (
     <div
       className="admin-split-layout"
@@ -3230,7 +3673,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                 <p style={{ margin: 0, fontSize: "15px", color: "#fff", lineHeight: "1.6" }}>
                   The <strong style={{ color: "#14b8a6" }}>{popularCars[0]?.[0] || "your top vehicle"}</strong> is your most profitable asset, generating{" "}
                   <strong style={{ color: "#22c55e" }}>
-                    {fmt(bookings.filter(b => b.carModel === popularCars[0]?.[0]).reduce((s, b) => s + (b.total || 0), 0))}
+                    {money(sumRevenueUsd(bookings.filter(b => b.carModel === popularCars[0]?.[0])), { compact: true })}
                   </strong>{" "}
                   across <strong style={{ color: "#fff" }}>{popularCars[0]?.[1] || 0}</strong> bookings.
                 </p>
@@ -3655,7 +4098,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                 {/* Stats strip */}
                 <div className="header-stats" style={{ display: "flex", gap: "32px", paddingRight: "32px", borderRight: "1px solid rgba(255,255,255,0.08)" }}>
                   {[
-                    { label: "Revenue", value: `$${totalRevenue.toLocaleString()}`, color: "#10b981", glow: "rgba(16,185,129,0.15)" },
+                    { label: "Revenue", value: money(totalRevenue), color: "#10b981", glow: "rgba(16,185,129,0.15)" },
                     { label: "Bookings", value: bookings.length, color: "#3b82f6", glow: "rgba(59,130,246,0.15)" },
                     { label: "Users", value: users.length, color: "#f59e0b", glow: "rgba(245,158,11,0.15)" },
                   ].map(s => (
@@ -3688,6 +4131,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                   className="dnav-bell-btn"
                   onClick={() => {
                     switchNav("notifications");
+                    markServerNotifsRead();
                     setUnreadCount(0);
                     setNotifications(p => p.map(n => ({ ...n, read: true })));
                   }}
@@ -3745,11 +4189,11 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                 <div className="admin-overview-stats-pad" style={{ padding: "20px 32px 24px 32px" }}>
                   <div className="admin-stats-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,auto))", gap: "14px" }}>
                     {[
-                      { label: "Total Revenue",   value: `$${totalRevenue.toLocaleString()}`,   change: stats.revenue,       color: "#10b981", sub: "All time"     },
-                      { label: "Monthly Revenue", value: `$${monthlyRevenue.toLocaleString()}`, change: stats.monthlyRevenue, color: "#3b82f6", sub: "This month"   },
+                      { label: "Total Revenue",   value: money(totalRevenue),   change: stats.revenue,       color: "#10b981", sub: "All time"     },
+                      { label: "Monthly Revenue", value: money(monthlyRevenue), change: stats.monthlyRevenue, color: "#3b82f6", sub: "This month"   },
                       { label: "Bookings",        value: bookings.length,                       change: stats.bookings,      color: "#8b5cf6", sub: "Total orders" },
                       { label: "Active Users",    value: users.length,                          change: 12,                  color: "#f59e0b", sub: "Registered"   },
-                      { label: "Avg. Value",      value: `$${avgVal.toFixed(0)}`,               change: stats.avgValue,      color: "#06b6d4", sub: "Per booking"  },
+                      { label: "Avg. Value",      value: money(avgVal, { decimals: 0, fixed: true }),               change: stats.avgValue,      color: "#06b6d4", sub: "Per booking"  },
                       { label: "Avg. Duration",   value: `${avgDur.toFixed(1)}d`,               change: -2,                  color: "#ec4899", sub: "Rental days"  },
                     ].map(s => (
                       <div key={s.label} style={{ position: "relative", padding: "16px", borderRadius: "16px", background: "linear-gradient(145deg,rgba(255,255,255,0.03),rgba(255,255,255,0.01))", border: "1px solid rgba(255,255,255,0.06)", overflow: "hidden", transition: "transform 0.2s ease, border-color 0.2s ease", cursor: "default" }}
@@ -3962,7 +4406,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                     /* Glass morphism sidebar */
                     .booking-sidebar {
   background: none !important;
-  border-right: 1px solid rgba(255, 255, 255, 0.05) !important;
+  border-right: none !important;
 }
 .booking-sidebar-header {
   background: none !important;
@@ -4470,7 +4914,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                     /* Glass morphism sidebar - ADDED BLUR EFFECT */
                     .users-sidebar {
                       background: none !important;
-                      border-right: 1px solid rgba(255, 255, 255, 0.05) !important;
+                      border-right: none !important;
                       display: grid;
                       grid-template-rows: auto 1fr;
                       height: calc(100vh - 80px);
@@ -4802,7 +5246,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                             .map((u, index) => {
                               const uBookings = bookings.filter(b => b.userId === u.uid || b.userEmail === u.email);
                               const cnt = uBookings.length;
-                              const rev = uBookings.reduce((s, b) => s + (b.total || 0), 0);
+                              const rev = sumRevenueUsd(uBookings); // same revenue rule as every other screen
 
                               return (
                                 <div 
@@ -4857,7 +5301,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                                     </div>
                                     <div>
                                       <p style={{ margin: "0 0 2px 0", fontSize: "9px", color: "rgba(255,255,255,0.3)", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.5px" }}>Lifetime Rev</p>
-                                      <p style={{ margin: 0, fontSize: "15px", color: "#10b981", fontWeight: "800" }}>${rev.toLocaleString()}</p>
+                                      <p style={{ margin: 0, fontSize: "15px", color: "#10b981", fontWeight: "800" }}>{money(rev)}</p>
                                     </div>
                                   </div>
 
@@ -5102,14 +5546,14 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                             some browsers instead of actually blurring. This was the bug. */
                           .dealers-sidebar {
                             background: none !important;
-                            border-right: 1px solid rgba(255, 255, 255, 0.05) !important;
+                            border-right: none !important;
                           }
 
                           /* Header is NOT the sticky-conflict element, so it can safely keep blur */
                           .dealers-sidebar-header {
-                            background: linear-gradient(180deg, rgba(10,10,20,0.92) 0%, rgba(10,10,20,0.7) 80%, rgba(10,10,20,0) 100%) !important;
-                            backdrop-filter: blur(12px) !important;
-                            -webkit-backdrop-filter: blur(12px) !important;
+                            background: transparent !important;
+                            backdrop-filter: none !important;
+                            -webkit-backdrop-filter: none !important;
                           }
 
                           .filter-toggle-btn {
@@ -6085,9 +6529,8 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                                     ? (dealerReviews.reduce((acc, curr) => acc + curr.rating, 0) / dealerReviews.length).toFixed(1)
                                     : null;
                                   const uniqueCustomers = new Set(dealerBookings.map(b => b.userEmail).filter(Boolean)).size;
-                                  const totalRevenue = dealerBookings
-                                    .filter(b => ["confirmed", "completed", "dealer_confirmed"].includes(b.status))
-                                    .reduce((s, b) => s + (b.total || 0), 0);
+                                  // Same revenue rule as every other screen (trips that really started + kept cancellation fees).
+                                  const totalRevenue = sumRevenueUsd(dealerBookings);
 
                                   return (
                                     <div
@@ -6154,6 +6597,20 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                                             }}>
                                               {dealer.status}
                                             </span>
+                                            {dealer.status === "approved" && (() => {
+                                              const ok = dealer.verificationStatus === "verified";
+                                              return (
+                                                <span title={ok ? "Required documents verified: visible to customers" : "Required documents not verified yet: hidden from customers"} style={{
+                                                  padding: "2px 10px", borderRadius: "5px", fontSize: "9px", fontWeight: "800", textTransform: "uppercase",
+                                                  background: ok ? "rgba(34,197,94,0.12)" : "rgba(239,68,68,0.12)",
+                                                  color: ok ? "#22c55e" : "#ef4444",
+                                                  border: `1px solid ${ok ? "rgba(34,197,94,0.3)" : "rgba(239,68,68,0.3)"}`,
+                                                }}>
+                                                  {ok ? "Documents verified" : "Under verification \u00B7 hidden"}
+                                                </span>
+                                              );
+                                            })()}
+                                            {dealer.status === "approved" && <OnlinePaymentsBadge info={dealerPayments.map[dealer.id]} platformMode={dealerPayments.platformMode} />}
                                           </div>
                                           
                                           <p className="dealer-detail-text" style={{ margin: "3px 0 0", fontSize: "12px", color: "rgba(255,255,255,0.8)", display: "flex", alignItems: "center", gap: "6px" }}>
@@ -6242,7 +6699,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                                               </svg>
                                               Revenue
                                             </p>
-                                            <p className="stat-value" style={{ margin: 0, fontSize: "15px", color: "#22c55e", fontWeight: "700" }}>${totalRevenue.toLocaleString()}</p>
+                                            <p className="stat-value" style={{ margin: 0, fontSize: "15px", color: "#22c55e", fontWeight: "700" }}>{money(totalRevenue)}</p>
                                           </div>
                                         </div>
 
@@ -6593,301 +7050,32 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
 
               {/* ── REVIEWS ──────────────────────────────────── */}
               {activeNav === "reviews" && (
-                <div className="admin-split-layout"
-                  style={{ 
-                    display: "flex", 
-                    height: "100%", 
-                    gap: "32px", 
-                    padding: "20px",
-                    color: "#f8fafc",
-                    fontFamily: "'Quicksand', -apple-system, sans-serif",
-                    animation: "fadeIn 0.4s cubic-bezier(0.16, 1, 0.3, 1)"
+                <ReviewsPanel
+                  reviews={reviews}
+                  showDealer
+                  height="100%"
+                  emptyText="No customer reviews have been submitted yet."
+                  onMarkRead={async (r) => {
+                    try {
+                      await updateDoc(doc(db, "reviews", r.id), { viewedByAdmin: true });
+                    } catch (e) {
+                      console.error("Could not mark review as read:", e);
+                    }
                   }}
-                >
-                  <style>{`
-                    @keyframes fadeIn {
-                      from { opacity: 0; transform: translateY(8px); }
-                      to { opacity: 1; transform: translateY(0); }
-                    }
-                    .premium-input::placeholder { color: rgba(255, 255, 255, 0.35); }
-                    .premium-scroll::-webkit-scrollbar { width: 6px; }
-                    .premium-scroll::-webkit-scrollbar-track { background: transparent; }
-                    .premium-scroll::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.1); border-radius: 10px; }
-                    .premium-scroll::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.2); }
-                    .premium-select-wrapper::after {
-                      content: '↓';
-                      font-size: 10px;
-                      color: rgba(255, 255, 255, 0.4);
-                      position: absolute;
-                      right: 16px;
-                      top: 50%;
-                      transform: translateY(-50%);
-                      pointer-events: none;
-                      transition: color 0.2s ease;
-                    }
-                    .premium-select-wrapper:hover::after { color: #fbbf24; }
-                    .review-card-action { transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1); }
-                    .reviews-sidebar {
-                      background: rgba(10, 10, 20, 0.3) !important;
-                      backdrop-filter: blur(12px) !important;
-                      -webkit-backdrop-filter: blur(12px) !important;
-                      border-right: 1px solid rgba(255, 255, 255, 0.05) !important;
-                    }
-                    .reviews-sidebar-header {
-                      background: linear-gradient(180deg, rgba(10,10,20,0.92) 0%, rgba(10,10,20,0.7) 80%, rgba(10,10,20,0) 100%) !important;
-                      backdrop-filter: blur(12px) !important;
-                      -webkit-backdrop-filter: blur(12px) !important;
-                    }
-                  `}</style>
-
-                  {/* LEFT SIDEBAR - 22% */}
-                  <div 
-                    className="reviews-sidebar"
-                    style={{ 
-                      display: "grid",
-                      gridTemplateRows: "auto 1fr",
-                      height: "calc(100vh - 80px)",
-                      position: "sticky",
-                      top: 0,
-                      overflow: "hidden",
-                      paddingRight: "4px",
-                      flex: "0 0 22%",
-                      zIndex: 100
-                    }}
-                  >
-                    {/* STICKY HEADER */}
-                    <div 
-                      className="reviews-sidebar-header"
-                      style={{
-                        position: "sticky",
-                        top: 0,
-                        zIndex: 9999,
-                        background: "#0a0a14",
-                        paddingBottom: "12px",
-                        borderBottom: "1px solid rgba(255,255,255,0.05)",
-                        flexShrink: 0
-                      }}
-                    >
-                      {/* REVIEWS: amber/star rating themed */}
-                      <div className="kpi-widget-sticky" style={{
-                        background: "linear-gradient(135deg, #92400e 0%, #f59e0b 100%)",
-                        padding: "16px", borderRadius: "16px", color: "#fff",
-                        boxShadow: "0 8px 24px rgba(245,158,11,0.25), inset 0 1px 1px rgba(255,255,255,0.15)",
-                        display: "flex", justifyContent: "space-between", alignItems: "center",
-                        marginBottom: "12px"
-                      }}>
-                        <div>
-                          <p style={{ margin: "0 0 4px", fontSize: "10px", letterSpacing: "2px", fontWeight: "700", opacity: 0.65 }}>TOTAL LEDGER</p>
-                          <p style={{ margin: "0 0 2px", fontWeight: "800", fontSize: "18px", letterSpacing: "-0.4px", lineHeight: 1.1 }}>{reviews.length} Reviews</p>
-                          <p style={{ margin: 0, fontSize: "10px", fontWeight: "500", opacity: 0.55 }}>Passenger evaluations</p>
-                        </div>
-                        <div style={{ width: "40px", height: "40px", borderRadius: "11px", background: "rgba(255,255,255,0.12)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
-                          </svg>
-                        </div>
-                      </div>
-
-                      {/* FILTER TOGGLE BUTTON */}
-                      <button 
-                        className="filter-toggle-btn"
-                        onClick={() => setIsFiltersVisible(!isFiltersVisible)}
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          width: "100%",
-                          padding: "10px 14px",
-                          background: "rgba(255,255,255,0.03)",
-                          border: "1px solid rgba(255,255,255,0.08)",
-                          borderRadius: "12px",
-                          color: "rgba(255,255,255,0.6)",
-                          cursor: "pointer",
-                          fontFamily: "'Quicksand', sans-serif",
-                          fontSize: "12px",
-                          fontWeight: "700",
-                          letterSpacing: "1px",
-                          transition: "all 0.3s ease"
-                        }}
-                      >
-                        <span>FILTER MATRIX</span>
-                        <svg 
-                          className={`toggle-icon ${isFiltersVisible ? 'open' : ''}`}
-                          width="16" 
-                          height="16" 
-                          viewBox="0 0 24 24" 
-                          fill="none" 
-                          stroke="currentColor" 
-                          strokeWidth="2.5" 
-                          strokeLinecap="round" 
-                          strokeLinejoin="round"
-                          style={{
-                            transition: "transform 0.3s cubic-bezier(0.4, 0, 0.2, 1)",
-                            transform: isFiltersVisible ? "rotate(180deg)" : "rotate(0deg)"
-                          }}
-                        >
-                          <polyline points="6 9 12 15 18 9"/>
-                        </svg>
-                      </button>
-                    </div>
-
-                    {/* SCROLLABLE FILTERS */}
-                    <div className="premium-scroll" style={{
-                      overflowY: "auto",
-                      overflowX: "hidden",
-                      minHeight: 0,
-                      background: "#0a0a14",
-                      paddingRight: "2px",
-                      paddingTop: "4px",
-                      flex: 1,
-                      zIndex: 1,
-                      position: "relative"
-                    }}>
-                      <div 
-                        className={`filter-collapsible-wrapper ${isFiltersVisible ? '' : 'collapsed'}`}
-                        style={{
-                          overflow: "hidden",
-                          transition: "max-height 0.4s cubic-bezier(0.4, 0, 0.2, 1)",
-                          maxHeight: isFiltersVisible ? "600px" : "0"
-                        }}
-                      >
-                        <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-                          {/* Global Text Search */}
-                          <div style={{ position: "relative" }}>
-                            <span style={{ position: "absolute", left: "16px", top: "50%", transform: "translateY(-50%)", opacity: 0.4, display: "flex", alignItems: "center" }}>
-                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                <circle cx="11" cy="11" r="8"/>
-                                <line x1="21" y1="21" x2="16.65" y2="16.65"/>
-                              </svg>
-                            </span>
-                            <input 
-                              className="premium-input"
-                              placeholder="Search comments, emails..." 
-                              value={searchTerm} 
-                              onChange={e => setSearchTerm(e.target.value)} 
-                              style={{ 
-                                width: "100%", fontFamily: "'Quicksand', sans-serif",
-                                padding: "14px 16px 14px 44px", 
-                                background: "rgba(255, 255, 255, 0.03)", 
-                                border: "1px solid rgba(255, 255, 255, 0.08)", 
-                                borderRadius: "14px", color: "#fff", fontSize: "13.5px", outline: "none",
-                                transition: "all 0.25s cubic-bezier(0.16, 1, 0.3, 1)",
-                                boxSizing: "border-box"
-                              }} 
-                              onFocus={e => { e.target.style.borderColor = "#fbbf24"; e.target.style.background = "rgba(255, 255, 255, 0.05)"; }} 
-                              onBlur={e => { e.target.style.borderColor = "rgba(255, 255, 255, 0.08)"; e.target.style.background = "rgba(255, 255, 255, 0.03)"; }} 
-                            />
-                          </div>
-
-                          {/* Car Model Search */}
-                          <div style={{ position: "relative" }}>
-                            <span style={{ position: "absolute", left: "16px", top: "50%", transform: "translateY(-50%)", opacity: 0.4, display: "flex", alignItems: "center" }}>
-                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                <path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 1 12v4c0 .6.4 1 1 1h2"/>
-                                <circle cx="7" cy="17" r="3"/>
-                                <circle cx="17" cy="17" r="3"/>
-                              </svg>
-                            </span>
-                            <input 
-                              className="premium-input"
-                              placeholder="Filter by vehicle model..." 
-                              value={filterCar} 
-                              onChange={e => setFilterCar(e.target.value)} 
-                              style={{ 
-                                width: "100%", fontFamily: "'Quicksand', sans-serif",
-                                padding: "14px 16px 14px 44px", 
-                                background: "rgba(255, 255, 255, 0.03)", 
-                                border: "1px solid rgba(255, 255, 255, 0.08)", 
-                                borderRadius: "14px", color: "#fff", fontSize: "13.5px", outline: "none",
-                                transition: "all 0.25s cubic-bezier(0.16, 1, 0.3, 1)",
-                                boxSizing: "border-box"
-                              }} 
-                              onFocus={e => { e.target.style.borderColor = "#fbbf24"; e.target.style.background = "rgba(255, 255, 255, 0.05)"; }}
-                              onBlur={e => { e.target.style.borderColor = "rgba(255, 255, 255, 0.08)"; e.target.style.background = "rgba(255, 255, 255, 0.03)"; }}
-                            />
-                          </div>
-
-                          {/* Star Rating Filter */}
-                          <div className="premium-select-wrapper" style={{ position: "relative" }}>
-                            <span style={{ position: "absolute", left: "16px", top: "50%", transform: "translateY(-50%)", zIndex: 1, opacity: 0.4, display: "flex", alignItems: "center" }}>
-                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
-                              </svg>
-                            </span>
-                            <select 
-                              value={filterStatus} 
-                              onChange={e => setFilterStatus(e.target.value)} 
-                              style={{ 
-                                width: "100%", fontFamily: "'Quicksand', sans-serif", padding: "14px 40px 14px 44px", 
-                                background: "rgba(255, 255, 255, 0.03)", border: "1px solid rgba(255, 255, 255, 0.08)", 
-                                borderRadius: "14px", color: "#fff", fontSize: "13.5px", cursor: "pointer", outline: "none", appearance: "none",
-                                boxSizing: "border-box"
-                              }}
-                              onFocus={e => e.target.style.borderColor = "#fbbf24"}
-                              onBlur={e => e.target.style.borderColor = "rgba(255, 255, 255, 0.08)"}
-                            >
-                              <option value="" style={{ background: "#111" }}>All Star Ratings</option>
-                              <option value="5" style={{ background: "#111" }}>5 Stars Perfect</option>
-                              <option value="4" style={{ background: "#111" }}>4 Stars &amp; Above</option>
-                              <option value="critical" style={{ background: "#111" }}>Critical Ratings (&lt;3 Stars)</option>
-                            </select>
-                          </div>
-
-                          {/* Reset Button */}
-                          {(searchTerm || filterCar || filterStatus) && (
-                            <button 
-                              onClick={() => { setSearchTerm(""); setFilterCar(""); setFilterStatus(""); }} 
-                              style={{ 
-                                width: "100%", padding: "14px 16px", background: "rgba(239, 68, 68, 0.05)", 
-                                border: "1px solid rgba(239, 68, 68, 0.25)", borderRadius: "14px", color: "#fca5a5", 
-                                cursor: "pointer", fontWeight: "700", fontSize: "12px", letterSpacing: "0.5px",
-                                fontFamily: "'Quicksand', sans-serif", transition: "all 0.2s ease",
-                                boxSizing: "border-box"
-                              }}
-                              onMouseEnter={e => { e.target.style.background = "rgba(239, 68, 68, 0.12)"; e.target.style.borderColor = "rgba(239, 68, 68, 0.4)"; }}
-                              onMouseLeave={e => { e.target.style.background = "rgba(239, 68, 68, 0.05)"; e.target.style.borderColor = "rgba(239, 68, 68, 0.25)"; }}
-                            >
-                              RESET DIRECTORY FILTERS
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* RIGHT CONTENT - 78% */}
-                  <div className="admin-content-area" style={{ flex: "0 0 78%", display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-                    
-                    {/* HEADER */}
+                  header={
                     <AdminSectionHeader
                       title="Customer Reviews"
                       sub="Aggregated passenger evaluations and service ratings tracking log"
                       badge="VERIFIED REVIEWS METRIC"
                       icon={
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
-                          <polyline points="22 4 12 14.01 9 11.01"/>
+                          <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+                          <polyline points="22 4 12 14.01 9 11.01" />
                         </svg>
                       }
                     />
-
-                    {/* REVIEWS LIST */}
-                    <div className="premium-scroll" style={{ flex: 1, overflowY: "auto", paddingBottom: "40px" }}>
-                      {reviews.length === 0 ? (
-                        <div style={{ textAlign: "center", padding: "80px 40px", background: "rgba(255,255,255,0.01)", border: "1px dashed rgba(255,255,255,0.08)", borderRadius: "24px" }}>
-                          <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.2)" strokeWidth="1.5" style={{ marginBottom: "16px" }}>
-                            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
-                          </svg>
-                          <p style={{ color: "rgba(255,255,255,0.4)", fontSize: "14px", fontWeight: "500", fontFamily: "'Quicksand', sans-serif" }}>No matching evaluation reports tracked inside current parameters.</p>
-                        </div>
-                      ) : (
-                        <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-                          {/* Your existing review cards here */}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
+                  }
+                />
               )}
 
               {/* ── USER BOOKINGS ─────────────────────────────── */}
@@ -6946,10 +7134,10 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                       top: 0;
                       overflow: hidden;
                       padding-right: 4px;
-                      background: rgba(10, 10, 20, 0.3) !important;
-                      backdrop-filter: blur(12px) !important;
-                      -webkit-backdrop-filter: blur(12px) !important;
-                      border-right: 1px solid rgba(255, 255, 255, 0.05) !important;
+                      background: transparent !important;
+                      backdrop-filter: none !important;
+                      -webkit-backdrop-filter: none !important;
+                      border-right: none !important;
                       z-index: 100;
                     }
                     
@@ -7266,10 +7454,13 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                               <option value="pending_approval" style={{ background: "#111" }}>⏳ Pending Approval</option>
                               <option value="dealer_confirmed" style={{ background: "#111" }}>📤 Dealer Approved</option>
                               <option value="confirmed" style={{ background: "#111" }}>✅ Confirmed</option>
-                              <option value="upcoming_trip" style={{ background: "#111" }}>🗓️ Upcoming Trip</option>
-                              <option value="pickup_awaited" style={{ background: "#111" }}>🚗 Pickup Awaited</option>
+                              <option value="upcoming_trip" style={{ background: "#111" }}>🗓️ Upcoming</option>
+                              <option value="pickup_awaited" style={{ background: "#111" }}>🚗 Waiting for Pickup</option>
                               <option value="ongoing_trip" style={{ background: "#111" }}>🛣️ Ongoing Trip</option>
-                              <option value="return_pending" style={{ background: "#111" }}>🔄 Return Pending</option>
+                              <option value="return_pending" style={{ background: "#111" }}>🔄 Return Due</option>
+                              {FLOW_EXTRA_OPTIONS.map((o) => (
+                                <option key={o.value} value={o.value} style={{ background: "#111" }}>{FLOW_STATUS_MAP[o.value].icon} {o.label}</option>
+                              ))}
                               <option value="on_hold" style={{ background: "#111" }}>⏸ On Hold</option>
                               <option value="cancelled" style={{ background: "#111" }}>❌ System Cancelled</option>
                               <option value="cancelled_dealer" style={{ background: "#111" }}>🔶 Cancelled by Dealer</option>
@@ -7428,7 +7619,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                       top: 0,
                       overflow: "hidden",
                       paddingRight: "4px",
-                      background: "#0a0a14",
+                      background: "transparent",
                       flex: "0 0 22%",
                       zIndex: 100
                     }}
@@ -7440,7 +7631,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                         position: "sticky",
                         top: 0,
                         zIndex: 9999,
-                        background: "#0a0a14",
+                        background: "transparent",
                         paddingBottom: "12px",
                         borderBottom: "1px solid rgba(255,255,255,0.05)",
                         flexShrink: 0
@@ -7515,7 +7706,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                       overflowY: "auto",
                       overflowX: "hidden",
                       minHeight: 0,
-                      background: "#0a0a14",
+                      background: "transparent",
                       paddingRight: "2px",
                       paddingTop: "4px",
                       flex: 1,
@@ -7598,7 +7789,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                           {/* Clear Logs Button */}
                           {notifications.length > 0 && (
                             <button 
-                              onClick={() => setNotifications([])} 
+                              onClick={() => { clearServerNotifs(); setUnreadCount(0); setNotifications([]); }} 
                               style={{ 
                                 width: "100%", 
                                 padding: "14px 16px", 
@@ -7656,7 +7847,53 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                         </div>
                       ) : (
                         <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                          {/* Your existing notification cards here */}
+                          {notifications.map((n) => {
+                            if (n.type === "event") {
+                              const t = n.timestamp instanceof Date ? n.timestamp : new Date(n.timestamp);
+                              return (
+                                <div key={n.id} onClick={() => openBellItem(n)} style={{ cursor: "pointer", display: "flex", gap: "14px", alignItems: "flex-start", padding: "16px 18px", borderRadius: "16px", background: `${n.accent}0d`, border: `1px solid ${n.accent}40` }}>
+                                  <div style={{ width: "38px", height: "38px", borderRadius: "12px", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", background: `${n.accent}22`, color: n.accent, fontWeight: 800, fontSize: "16px" }}>{n.icon}</div>
+                                  <div style={{ flex: 1, minWidth: 0 }}>
+                                    <div style={{ display: "flex", justifyContent: "space-between", gap: "10px", flexWrap: "wrap" }}>
+                                      <span style={{ color: "#fff", fontWeight: 700, fontSize: "14px" }}>
+                                        {n.title}
+                                        {!n.read && <span style={{ marginLeft: "8px", padding: "2px 7px", borderRadius: "6px", fontSize: "9px", fontWeight: 800, color: "#000", background: n.accent }}>NEW</span>}
+                                      </span>
+                                      <span style={{ color: "rgba(255,255,255,0.35)", fontSize: "11px" }}>{isNaN(t.getTime()) ? "" : t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+                                    </div>
+                                    <div style={{ marginTop: "4px", fontSize: "12px", color: "rgba(255,255,255,0.55)", lineHeight: 1.5 }}>
+                                      {n.text}{n.bookingId ? ` - #${n.bookingId}` : ""}
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            }
+                            const isExt = n.type === "extension";
+                            const accent = isExt ? "#a855f7" : "#22c55e";
+                            const when = n.timestamp instanceof Date ? n.timestamp : new Date(n.timestamp);
+                            return (
+                              <div key={n.id} onClick={() => openBellItem(n)} style={{ cursor: "pointer", display: "flex", gap: "14px", alignItems: "flex-start", padding: "16px 18px", borderRadius: "16px", background: "rgba(255,255,255,0.03)", border: `1px solid ${n.read ? "rgba(255,255,255,0.07)" : accent + "55"}`, borderLeft: `3px solid ${accent}` }}>
+                                <div style={{ width: "38px", height: "38px", borderRadius: "12px", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", fontSize: "18px", background: accent + "22" }}>
+                                  {isExt ? "📅" : "🚗"}
+                                </div>
+                                <div style={{ flex: 1, minWidth: 0 }}>
+                                  <div style={{ display: "flex", justifyContent: "space-between", gap: "10px", flexWrap: "wrap" }}>
+                                    <span style={{ color: "#fff", fontWeight: 700, fontSize: "14px" }}>
+                                      {isExt ? "Trip extended" : "New booking"} · {n.carModel || "Vehicle"}
+                                      {!n.read && <span style={{ marginLeft: "8px", padding: "2px 7px", borderRadius: "6px", fontSize: "9px", fontWeight: 800, color: "#000", background: accent }}>NEW</span>}
+                                    </span>
+                                    <span style={{ color: "rgba(255,255,255,0.35)", fontSize: "11px" }}>{isNaN(when.getTime()) ? "" : when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+                                  </div>
+                                  <div style={{ marginTop: "4px", fontSize: "12px", color: "rgba(255,255,255,0.55)", lineHeight: 1.5 }}>
+                                    {isExt
+                                      ? `${n.user || "A customer"} added ${n.days} day(s) · new return ${String(n.newDropoff || "").replace("T", " ")} · extension total ${money(n.charge || 0)}`
+                                      : `${n.user || "A customer"} · ${n.pickup || "—"} → ${n.dropoff || "—"} · ${n.days || 0} day(s) · ${money(n.total || 0)}`}
+                                    {n.bookingId ? ` · #${n.bookingId}` : ""}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
@@ -7745,9 +7982,9 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                       position: sticky !important;
                       top: 0 !important;
                       overflow: hidden !important;
-                      background: rgba(10, 10, 20, 0.3) !important;
-                      backdrop-filter: blur(12px) !important;
-                      -webkit-backdrop-filter: blur(12px) !important;
+                      background: transparent !important;
+                      backdrop-filter: none !important;
+                      -webkit-backdrop-filter: none !important;
                       padding-right: 4px !important;
                       flex: 0 0 22% !important;
                       z-index: 100 !important;
@@ -7757,9 +7994,9 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                       position: sticky !important;
                       top: 0 !important;
                       z-index: 9999 !important;
-                      background: rgba(10, 10, 20, 0.85) !important;
-                      backdrop-filter: blur(12px) !important;
-                      -webkit-backdrop-filter: blur(12px) !important;
+                      background: transparent !important;
+                      backdrop-filter: none !important;
+                      -webkit-backdrop-filter: none !important;
                       padding-bottom: 12px !important;
                       border-bottom: 1px solid rgba(255, 255, 255, 0.05) !important;
                       flex-shrink: 0 !important;
@@ -8277,17 +8514,17 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
 
                     /* Glass morphism sidebar */
                     .system-sidebar {
-                      background: rgba(10, 10, 20, 0.3) !important;
-                      backdrop-filter: blur(12px) !important;
-                      -webkit-backdrop-filter: blur(12px) !important;
-                      border-right: 1px solid rgba(255, 255, 255, 0.05) !important;
+                      background: transparent !important;
+                      backdrop-filter: none !important;
+                      -webkit-backdrop-filter: none !important;
+                      border-right: none !important;
                       min-width: 0 !important;
                     }
 
                     .system-sidebar-header {
-                      background: linear-gradient(180deg, rgba(10,10,20,0.92) 0%, rgba(10,10,20,0.7) 80%, rgba(10,10,20,0) 100%) !important;
-                      backdrop-filter: blur(12px) !important;
-                      -webkit-backdrop-filter: blur(12px) !important;
+                      background: transparent !important;
+                      backdrop-filter: none !important;
+                      -webkit-backdrop-filter: none !important;
                     }
 
                     /* Collapsible trigger with cyan accent */
@@ -8527,12 +8764,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                           borderRadius: "0 0 12px 12px"
                         }}>
                           <div style={{ padding: "4px 12px 8px" }}>
-                            {[
-                              { label: "Database",       status: "Operational", color: "#22c55e" },
-                              { label: "API Gateway",    status: "Operational", color: "#22c55e" },
-                              { label: "Authentication", status: "Operational", color: "#22c55e" },
-                              { label: "Email Service",  status: "Degraded",    color: "#f59e0b" },
-                            ].map(({ label, status, color }) => (
+                            {health.services.map(({ label, status, color }) => (
                               <div 
                                 key={label} 
                                 style={{
@@ -8616,12 +8848,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                           borderRadius: "0 0 12px 12px"
                         }}>
                           <div style={{ padding: "4px 12px 8px" }}>
-                            {[
-                              { label: "Core API Metrics", value: "12.4k req/min", color: "#06b6d4" },
-                              { label: "Error Rate",       value: "0.02%",         color: "#22c55e" },
-                              { label: "Response Time",    value: "34ms",          color: "#f59e0b" },
-                              { label: "Active Sessions",  value: "1,247",         color: "#6366f1" },
-                            ].map(({ label, value, color }) => (
+                            {health.telemetry.map(({ label, value, color }) => (
                               <div 
                                 key={label} 
                                 style={{
@@ -8711,25 +8938,25 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                                     </svg>
                                   </div>
                                   <p style={{ margin: 0, fontSize: "10px", fontWeight: "700", letterSpacing: "1.5px", color: "#4ce3f7", textTransform: "uppercase" }}>
-                                    System Uptime
+                                    Server Scheduler
                                   </p>
                                 </div>
                                 
-                                <p style={{ margin: "0 0 6px", fontSize: "24px", color: "#fff", fontWeight: "800" }}>99.97%</p>
+                                <p style={{ margin: "0 0 6px", fontSize: "24px", color: health.schedulerCard.color, fontWeight: "800" }}>{health.schedulerCard.headline}</p>
                                 
                                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
                                   <span style={{ fontSize: "12px", color: "rgba(255,255,255,0.4)" }}>
-                                    Last 30 days
+                                    Last run: {health.schedulerCard.lastRun}
                                   </span>
-                                  <span style={{ fontSize: "13px", color: "#4ce3f7", fontWeight: "700" }}>
-                                    ✓ All systems nominal
+                                  <span style={{ fontSize: "13px", color: health.allGood ? "#4ce3f7" : "#f59e0b", fontWeight: "700" }}>
+                                    {health.allGood ? "\u2713 All systems nominal" : "\u26A0 Needs attention"}
                                   </span>
                                 </div>
                                 
                                 <div style={{ height: "3px", borderRadius: "3px", background: "rgba(255,255,255,0.06)", overflow: "hidden", marginTop: "6px" }}>
                                   <div style={{
                                     height: "100%",
-                                    width: "99.97%",
+                                    width: `${health.schedulerCard.freshness}%`,
                                     background: "linear-gradient(90deg, #164e63, #06b6d4)",
                                     borderRadius: "3px",
                                     transition: "width 0.8s ease",
@@ -8763,40 +8990,12 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                                 
                                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
                                   <p style={{ margin: 0, fontSize: "12px", color: "rgba(255,255,255,0.5)", lineHeight: "1.5", flex: 1 }}>
-                                    No platform automation sweeps recorded.
+                                    {health.schedulerCard.summary}
                                   </p>
-                                  <button style={{
-                                    background: "rgba(76,227,247,0.08)",
-                                    border: "1px solid rgba(76,227,247,0.2)",
-                                    color: "#4ce3f7",
-                                    transition: "all 0.25s cubic-bezier(0.16, 1, 0.3, 1)",
-                                    padding: "6px 14px",
-                                    borderRadius: "8px",
-                                    fontWeight: "700",
-                                    fontSize: "11px",
-                                    cursor: "pointer",
-                                    fontFamily: "'Quicksand', sans-serif",
-                                  }}
-                                  onMouseEnter={e => {
-                                    e.currentTarget.style.background = "rgba(76,227,247,0.16)";
-                                    e.currentTarget.style.borderColor = "rgba(76,227,247,0.4)";
-                                    e.currentTarget.style.color = "#67e8f9";
-                                    e.currentTarget.style.transform = "translateY(-1px)";
-                                    e.currentTarget.style.boxShadow = "0 4px 12px rgba(76,227,247,0.15)";
-                                  }}
-                                  onMouseLeave={e => {
-                                    e.currentTarget.style.background = "rgba(76,227,247,0.08)";
-                                    e.currentTarget.style.borderColor = "rgba(76,227,247,0.2)";
-                                    e.currentTarget.style.color = "#4ce3f7";
-                                    e.currentTarget.style.transform = "translateY(0)";
-                                    e.currentTarget.style.boxShadow = "none";
-                                  }}>
-                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ marginRight: "4px" }}>
-                                      <polyline points="23 4 23 10 17 10"/>
-                                      <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
-                                    </svg>
-                                    Refire
-                                  </button>
+                                  <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", padding: "6px 12px", borderRadius: "8px", background: "rgba(34,197,94,0.08)", border: "1px solid rgba(34,197,94,0.2)", color: "#22c55e", fontWeight: "700", fontSize: "11px" }}>
+                                    <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#22c55e", display: "inline-block" }} />
+                                    Live
+                                  </span>
                                 </div>
                               </div>
 
@@ -8821,11 +9020,11 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                             width: "8px", 
                             height: "8px", 
                             borderRadius: "50%", 
-                            background: "#22c55e", 
+                            background: health.allGood ? "#22c55e" : "#f59e0b", 
                             display: "inline-block",
                             animation: "pulse 2s infinite"
                           }} />
-                          ALL SYSTEMS ACTIVE
+                          {health.allGood ? "ALL SYSTEMS ACTIVE" : "NEEDS ATTENTION"}
                         </span>
                       }
                       icon={
@@ -8882,16 +9081,16 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                     
                     /* Glass morphism sidebar */
                     .template-sidebar {
-                      background: rgba(10, 10, 20, 0.3) !important;
-                      backdrop-filter: blur(12px) !important;
-                      -webkit-backdrop-filter: blur(12px) !important;
-                      border-right: 1px solid rgba(255, 255, 255, 0.05) !important;
+                      background: transparent !important;
+                      backdrop-filter: none !important;
+                      -webkit-backdrop-filter: none !important;
+                      border-right: none !important;
                     }
                     
                     .template-sidebar-header {
-                      background: linear-gradient(180deg, rgba(10,10,20,0.92) 0%, rgba(10,10,20,0.7) 80%, rgba(10,10,20,0) 100%) !important;
-                      backdrop-filter: blur(12px) !important;
-                      -webkit-backdrop-filter: blur(12px) !important;
+                      background: transparent !important;
+                      backdrop-filter: none !important;
+                      -webkit-backdrop-filter: none !important;
                     }
                     
                     .template-metric { transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1); }
@@ -9108,70 +9307,28 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                             <polyline points="6 9 12 15 18 9"/>
                           </svg>
                         </button>
-                        <div className="template-collapsible-content" style={{ maxHeight: templateOpen ? "300px" : "0px" }}>
+                        <div className="template-collapsible-content" style={{ maxHeight: templateOpen ? "380px" : "0px" }}>
                           <div style={{ padding: "4px 8px 8px" }}>
                             <div className="template-categories-grid" style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                              {[
-                                { 
-                                  label: "Booking Confirmation", 
-                                  count: 2,
-                                  color: "#22c55e",
-                                  icon: (
-                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#22c55e" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                      <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
-                                      <polyline points="22 4 12 14.01 9 11.01"/>
-                                    </svg>
-                                  )
-                                },
-                                { 
-                                  label: "Cancellation", 
-                                  count: 1,
-                                  color: "#ef4444",
-                                  icon: (
-                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ef4444" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                      <circle cx="12" cy="12" r="10"/>
-                                      <line x1="15" y1="9" x2="9" y2="15"/>
-                                      <line x1="9" y1="9" x2="15" y2="15"/>
-                                    </svg>
-                                  )
-                                },
-                                { 
-                                  label: "On Hold", 
-                                  count: 1,
-                                  color: "#f59e0b",
-                                  icon: (
-                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                      <circle cx="12" cy="12" r="10"/>
-                                      <line x1="10" y1="15" x2="10" y2="9"/>
-                                      <line x1="14" y1="15" x2="14" y2="9"/>
-                                    </svg>
-                                  )
-                                },
-                                { 
-                                  label: "Receipt", 
-                                  count: 1,
-                                  color: "#6366f1",
-                                  icon: (
-                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#6366f1" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-                                      <polyline points="14 2 14 8 20 8"/>
-                                      <line x1="16" y1="13" x2="8" y2="13"/>
-                                      <line x1="16" y1="17" x2="8" y2="17"/>
-                                      <polyline points="10 9 9 9 8 9"/>
-                                    </svg>
-                                  )
-                                },
-                              ].map(({ icon, label, count, color }) => (
+                              {(tplSummary ? tplSummary.groups : []).map((g) => {
+                                const { icon, color } = groupMeta(g.name);
+                                const active = tplGroup === g.name;
+                                return (
                                 <div 
-                                  key={label} 
+                                  key={g.name} 
                                   className="template-category"
+                                  onClick={() => setTplGroup(p => (p === g.name ? "" : g.name))}
+                                  title={active ? "Click to show all emails" : `Show only ${g.name} emails`}
                                   style={{ 
                                     "--cat-color": color,
+                                    cursor: "pointer",
+                                    background: active ? `${color}12` : undefined,
+                                    borderLeft: active ? `3px solid ${color}` : undefined,
                                   }}
                                 >
-                                  <span style={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "12.5px", color: "rgba(255,255,255,0.6)", fontWeight: "500" }}>
+                                  <span style={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "12.5px", color: "rgba(255,255,255,0.75)" }}>
                                     {icon}
-                                    {label}
+                                    {g.name}
                                   </span>
                                   <span style={{ 
                                     fontSize: "11px", 
@@ -9181,10 +9338,11 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                                     borderRadius: "4px",
                                     fontWeight: "700"
                                   }}>
-                                    {count}
+                                    {g.count}
                                   </span>
                                 </div>
-                              ))}
+                                );
+                              })}
                             </div>
                           </div>
                         </div>
@@ -9214,22 +9372,23 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                           <div style={{ padding: "8px 12px 10px" }}>
                             <div style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", borderBottom: "1px solid rgba(255,255,255,0.04)" }}>
                               <span style={{ color: "rgba(255,255,255,0.5)", fontSize: "11px" }}>Total Templates</span>
-                              <span style={{ color: "#4ade80", fontSize: "12px", fontWeight: "700" }}>5</span>
+                              <span style={{ color: "#4ade80", fontSize: "12px", fontWeight: "700" }}>{tplSummary ? tplSummary.total : "-"}</span>
                             </div>
                             <div style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", borderBottom: "1px solid rgba(255,255,255,0.04)" }}>
-                              <span style={{ color: "rgba(255,255,255,0.5)", fontSize: "11px" }}>Active</span>
-                              <span style={{ color: "#22c55e", fontSize: "12px", fontWeight: "700" }}>5</span>
+                              <span style={{ color: "rgba(255,255,255,0.5)", fontSize: "11px" }}>Edited by you</span>
+                              <span style={{ color: "#22c55e", fontSize: "12px", fontWeight: "700" }}>{tplSummary ? tplSummary.edited : "-"}</span>
                             </div>
                             <div style={{ display: "flex", justifyContent: "space-between", padding: "6px 0" }}>
                               <span style={{ color: "rgba(255,255,255,0.5)", fontSize: "11px" }}>Last Updated</span>
-                              <span style={{ color: "rgba(255,255,255,0.4)", fontSize: "11px" }}>2 days ago</span>
+                              <span style={{ color: "rgba(255,255,255,0.4)", fontSize: "11px" }}>{tplSummary && tplSummary.lastUpdated ? (() => { const m = Math.max(0, Math.round((Date.now() - new Date(tplSummary.lastUpdated).getTime()) / 60000)); return m < 2 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} hour(s) ago` : `${Math.round(m / 1440)} day(s) ago`; })() : "never"}</span>
                             </div>
                           </div>
                         </div>
                       </div>
 
                       {/* ── Quick Actions ── */}
-                      <button 
+                      <button
+                         onClick={() => setTplNote(v => !v)} 
                         style={{ 
                           width: "100%", 
                           padding: "12px 16px", 
@@ -9269,6 +9428,11 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                         </svg>
                         Create New Template
                       </button>
+                       {tplNote && (
+                         <div style={{ marginTop: "10px", padding: "10px 12px", borderRadius: "10px", background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.06)", fontSize: "11px", lineHeight: 1.6, color: "rgba(255,255,255,0.55)" }}>
+                           Every email QuickWheels sends is already listed here and fully editable. A brand-new kind of email needs a small addition in the server code first; once it exists it appears here automatically.
+                         </div>
+                       )}
 
                     </div>
                   </div>
@@ -9279,7 +9443,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                     {/* HEADER */}
                     <AdminSectionHeader
                       title="Email Templates"
-                      sub="Design and manage transactional email layouts for booking lifecycle events"
+                      sub="Edit the wording of every email QuickWheels sends, preview it, and send yourself a test"
                       badge={
                         <span style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                           <span style={{ 
@@ -9310,7 +9474,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                         borderRadius: "20px",
                         padding: "24px"
                       }}>
-                        <EmailTemplateEditor />
+                        <EmailTemplateEditor onSummary={setTplSummary} group={tplGroup} />
                       </div>
                     </div>
                   </div>
@@ -9341,16 +9505,16 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                     
                     /* Glass morphism sidebar */
                     .settings-sidebar {
-                      background: rgba(10, 10, 20, 0.3) !important;
-                      backdrop-filter: blur(12px) !important;
-                      -webkit-backdrop-filter: blur(12px) !important;
-                      border-right: 1px solid rgba(255, 255, 255, 0.05) !important;
+                      background: transparent !important;
+                      backdrop-filter: none !important;
+                      -webkit-backdrop-filter: none !important;
+                      border-right: none !important;
                     }
                     
                     .settings-sidebar-header {
-                      background: linear-gradient(180deg, rgba(10,10,20,0.92) 0%, rgba(10,10,20,0.7) 80%, rgba(10,10,20,0) 100%) !important;
-                      backdrop-filter: blur(12px) !important;
-                      -webkit-backdrop-filter: blur(12px) !important;
+                      background: transparent !important;
+                      backdrop-filter: none !important;
+                      -webkit-backdrop-filter: none !important;
                     }
                     
                     .settings-module-item {
@@ -9625,16 +9789,16 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                     
                     /* Glass morphism sidebar */
                     .audit-sidebar {
-                      background: rgba(10, 10, 20, 0.3) !important;
-                      backdrop-filter: blur(12px) !important;
-                      -webkit-backdrop-filter: blur(12px) !important;
-                      border-right: 1px solid rgba(255, 255, 255, 0.05) !important;
+                      background: transparent !important;
+                      backdrop-filter: none !important;
+                      -webkit-backdrop-filter: none !important;
+                      border-right: none !important;
                     }
                     
                     .audit-sidebar-header {
-                      background: linear-gradient(180deg, rgba(10,10,20,0.92) 0%, rgba(10,10,20,0.7) 80%, rgba(10,10,20,0) 100%) !important;
-                      backdrop-filter: blur(12px) !important;
-                      -webkit-backdrop-filter: blur(12px) !important;
+                      background: transparent !important;
+                      backdrop-filter: none !important;
+                      -webkit-backdrop-filter: none !important;
                     }
                     
                     .audit-filter-item {
@@ -9932,7 +10096,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                         borderRadius: "16px",
                         padding: "20px"
                       }}>
-                        <AuditLogs />
+                        <AuditLogs filterAction={filterAction} />
                       </div>
                     </div>
                   </div>
@@ -9963,16 +10127,16 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                     
                     /* Glass morphism sidebar */
                     .export-sidebar {
-                      background: rgba(10, 10, 20, 0.3) !important;
-                      backdrop-filter: blur(12px) !important;
-                      -webkit-backdrop-filter: blur(12px) !important;
-                      border-right: 1px solid rgba(255, 255, 255, 0.05) !important;
+                      background: transparent !important;
+                      backdrop-filter: none !important;
+                      -webkit-backdrop-filter: none !important;
+                      border-right: none !important;
                     }
                     
                     .export-sidebar-header {
-                      background: linear-gradient(180deg, rgba(10,10,20,0.92) 0%, rgba(10,10,20,0.7) 80%, rgba(10,10,20,0) 100%) !important;
-                      backdrop-filter: blur(12px) !important;
-                      -webkit-backdrop-filter: blur(12px) !important;
+                      background: transparent !important;
+                      backdrop-filter: none !important;
+                      -webkit-backdrop-filter: none !important;
                     }
                     
                     .export-format-item {
@@ -10301,16 +10465,16 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                     
                     /* Glass morphism sidebar */
                     .backup-sidebar {
-                      background: rgba(10, 10, 20, 0.3) !important;
-                      backdrop-filter: blur(12px) !important;
-                      -webkit-backdrop-filter: blur(12px) !important;
-                      border-right: 1px solid rgba(255, 255, 255, 0.05) !important;
+                      background: transparent !important;
+                      backdrop-filter: none !important;
+                      -webkit-backdrop-filter: none !important;
+                      border-right: none !important;
                     }
                     
                     .backup-sidebar-header {
-                      background: linear-gradient(180deg, rgba(10,10,20,0.92) 0%, rgba(10,10,20,0.7) 80%, rgba(10,10,20,0) 100%) !important;
-                      backdrop-filter: blur(12px) !important;
-                      -webkit-backdrop-filter: blur(12px) !important;
+                      background: transparent !important;
+                      backdrop-filter: none !important;
+                      -webkit-backdrop-filter: none !important;
                     }
                     
                     .backup-status-item {
@@ -10740,17 +10904,17 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
 
                     /* Glass morphism sidebar */
                     .overview-sidebar {
-                      background: rgba(10, 10, 20, 0.3) !important;
-                      backdrop-filter: blur(12px) !important;
-                      -webkit-backdrop-filter: blur(12px) !important;
-                      border-right: 1px solid rgba(255, 255, 255, 0.05) !important;
+                      background: transparent !important;
+                      backdrop-filter: none !important;
+                      -webkit-backdrop-filter: none !important;
+                      border-right: none !important;
                       min-width: 0 !important;
                     }
                     
                     .overview-sidebar-header {
-                      background: linear-gradient(180deg, rgba(10,10,20,0.92) 0%, rgba(10,10,20,0.7) 80%, rgba(10,10,20,0) 100%) !important;
-                      backdrop-filter: blur(12px) !important;
-                      -webkit-backdrop-filter: blur(12px) !important;
+                      background: transparent !important;
+                      backdrop-filter: none !important;
+                      -webkit-backdrop-filter: none !important;
                     }
                     
                     /* Live telemetry container */
@@ -11005,7 +11169,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                             </div>
                             <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", padding: "6px 0", borderBottom: "1px solid rgba(255,255,255,0.04)" }}>
                               <span style={{ color: "rgba(255,255,255,0.4)" }}>Gross Ledger:</span>
-                              <span style={{ color: "#22c55e", fontWeight: "700" }}>${totalRevenue.toLocaleString()}</span>
+                              <span style={{ color: "#22c55e", fontWeight: "700" }}>{money(totalRevenue)}</span>
                             </div>
                             <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", padding: "6px 0", borderBottom: "1px solid rgba(255,255,255,0.04)" }}>
                               <span style={{ color: "rgba(255,255,255,0.4)" }}>Total Bookings:</span>
@@ -11013,7 +11177,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                             </div>
                             <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", padding: "6px 0" }}>
                               <span style={{ color: "rgba(255,255,255,0.4)" }}>Avg. Booking Value:</span>
-                              <span style={{ color: "#a855f7", fontWeight: "700" }}>${(totalRevenue / (bookings.length || 1)).toFixed(0)}</span>
+                              <span style={{ color: "#a855f7", fontWeight: "700" }}>{money(totalRevenue / (bookings.length || 1), { decimals: 0, fixed: true })}</span>
                             </div>
                           </div>
                         </div>
@@ -11049,13 +11213,13 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                             title: "Revenue Breakdown",
                             accent: "#a855f7",
                             heroLabel: "Total Revenue",
-                            heroValue: `$${totalRevenue.toLocaleString()}`,
+                            heroValue: money(totalRevenue),
                             heroColor: "#22c55e",
                             svg: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#a855f7" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>,
                             rows: [
-                              ["Monthly Revenue", `$${monthlyRevenue.toLocaleString()}`, "#a855f7"],
-                              ["Avg. per Booking", `$${avgVal.toFixed(0)}`, "#f59e0b"],
-                              ["Revenue per User", `$${(totalRevenue / (users.length || 1)).toFixed(0)}`, "#7c3aed"]
+                              ["Monthly Revenue", money(monthlyRevenue), "#a855f7"],
+                              ["Avg. per Booking", money(avgVal, { decimals: 0, fixed: true }), "#f59e0b"],
+                              ["Revenue per User", money(totalRevenue / (users.length || 1), { decimals: 0, fixed: true }), "#7c3aed"]
                             ]
                           },
                           {
@@ -11220,16 +11384,16 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
 
                     /* Sidebar glass morphism */
                     .trends-sidebar {
-                      background: rgba(10, 10, 20, 0.3) !important;
-                      backdrop-filter: blur(12px) !important;
-                      -webkit-backdrop-filter: blur(12px) !important;
-                      border-right: 1px solid rgba(255, 255, 255, 0.05) !important;
+                      background: transparent !important;
+                      backdrop-filter: none !important;
+                      -webkit-backdrop-filter: none !important;
+                      border-right: none !important;
                     }
                     
                     .trends-sidebar-header {
-                      background: linear-gradient(180deg, rgba(10,10,20,0.92) 0%, rgba(10,10,20,0.7) 80%, rgba(10,10,20,0) 100%) !important;
-                      backdrop-filter: blur(12px) !important;
-                      -webkit-backdrop-filter: blur(12px) !important;
+                      background: transparent !important;
+                      backdrop-filter: none !important;
+                      -webkit-backdrop-filter: none !important;
                     }
 
                     /* Primary revenue driver card */
@@ -11451,7 +11615,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                           <p style={{ margin:"0 0 4px", fontSize:"9px", fontWeight:"700", color:"#a855f7", letterSpacing:"1.2px", textTransform:"uppercase" }}>REVENUE DRIVER</p>
                           <p style={{ margin:0, fontSize:"11.5px", color:"rgba(255,255,255,0.7)", lineHeight:"1.5" }}>
                             <strong style={{ color:"#a855f7" }}>{popularCars[0]?.[0] || "Top vehicle"}</strong> generates{" "}
-                            <strong style={{ color:"#22c55e" }}>{fmt(bookings.filter(b => b.carModel === popularCars[0]?.[0]).reduce((s,b) => s+(b.total||0), 0))}</strong>
+                            <strong style={{ color:"#22c55e" }}>{money(sumRevenueUsd(bookings.filter(b => b.carModel === popularCars[0]?.[0])), { compact: true })}</strong>
                             {" "}across <strong style={{ color:"#fff" }}>{popularCars[0]?.[1] || 0}</strong> bookings.
                           </p>
                         </div>
@@ -11619,6 +11783,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
           dealer={selectedDealer}
           onClose={() => setSelectedDealer(null)}
           onAction={handleDealerAction}
+          initialTab={dealerModalTab || undefined}
         />
       )}
 
@@ -11627,6 +11792,23 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
           dealer={locationModalDealer}
           onClose={() => setLocationModalDealer(null)}
           onUpdate={handleLocationUpdate}
+        />
+      )}
+
+      {/* Confirmed against the real component: AddDealerModal does its own
+          Firestore writes + welcome email, then calls onSuccess with a
+          PARTIAL object ({ id, businessName, ownerEmail }) and calls
+          onClose() itself. Refetching the full dealers list here instead
+          of merging that partial object into state — it's missing fields
+          (commissionRate, status, rating, etc.) that other parts of this
+          page read, so a manual merge would leave an incomplete record
+          until the next full reload. */}
+      {showAddDealer && (
+        <AddDealerModal
+          onClose={() => setShowAddDealer(false)}
+          onSuccess={() => {
+            loadDealersWithPrivate().then(setDealers).catch(console.error);
+          }}
         />
       )}
 
@@ -11727,10 +11909,11 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
             }}
             onClick={e => e.stopPropagation()}
           >
-            <DealerCommission 
-              dealers={dealers} 
-              bookings={bookings} 
-              onClose={() => setShowCommission(false)} 
+            <DealerCommission
+              dealers={dealers}
+              bookings={bookings}
+              commissions={commissions}
+              onClose={() => setShowCommission(false)}
             />
           </div>
         </div>

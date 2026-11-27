@@ -1,5 +1,7 @@
 // src/components/dealer/analytics/RevenueChart.jsx
 import { useState, useMemo, useEffect } from "react";
+import useMoney from "../../../hooks/useMoney";
+import { isRevenueBooking, bookingRevenueUsd, revenueDate } from "../../../utils/revenueUtils";
 
 const C = {
   cyan:   "#4ce3f7",
@@ -8,9 +10,6 @@ const C = {
   dimmer: "rgba(255,255,255,0.06)",
 };
 
-function fmt(v) {
-  return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(v);
-}
 
 // ── Animated numeric counter (eased ramp from 0 → target) ─────────────────────
 function useAnimatedValue(target, duration = 1100) {
@@ -72,6 +71,7 @@ function PillToggle({ options, value, onChange }) {
 }
 
 function RevenueBar({ height, revenue, count, month, index = 0 }) {
+  const { money } = useMoney();
   const [hovered, setHovered] = useState(false);
   const [grown, setGrown] = useState(false);
 
@@ -110,7 +110,7 @@ function RevenueBar({ height, revenue, count, month, index = 0 }) {
         minWidth: "90px",
         textAlign: "center",
       }}>
-        <p style={{ margin: 0, fontSize: "12px", fontWeight: "800", color: C.green }}>{fmt(revenue)}</p>
+        <p style={{ margin: 0, fontSize: "12px", fontWeight: "800", color: C.green }}>{money(revenue, { decimals: 0 })}</p>
         <p style={{ margin: "2px 0 0", fontSize: "10px", color: C.dim }}>{count} booking{count !== 1 ? "s" : ""}</p>
       </div>
 
@@ -131,6 +131,7 @@ function RevenueBar({ height, revenue, count, month, index = 0 }) {
 }
 
 export default function RevenueChart({ bookings }) {
+  const { money } = useMoney();
   const [timeRange, setTimeRange] = useState("6months");
 
   const { data, maxRevenue } = useMemo(() => {
@@ -141,12 +142,13 @@ export default function RevenueChart({ bookings }) {
       const start = new Date(now.getFullYear(), now.getMonth() - i, 1);
       const end   = new Date(now.getFullYear(), now.getMonth() - i + 1, 1);
       const mb = bookings.filter((b) => {
-        const d = b.createdAt?.toDate ? b.createdAt.toDate() : new Date(b.createdAt);
-        return ["completed", "dealer_confirmed"].includes(b.status) && d >= start && d < end;
+        if (!isRevenueBooking(b)) return false;
+        const d = revenueDate(b);
+        return d && d >= start && d < end;
       });
       result.push({
         month:   start.toLocaleDateString("en-US", { month: "short", year: "2-digit" }),
-        revenue: mb.reduce((s, b) => s + (b.total || 0), 0),
+        revenue: mb.reduce((s, b) => s + bookingRevenueUsd(b), 0),
         count:   mb.length,
       });
     }
@@ -210,7 +212,7 @@ export default function RevenueChart({ bookings }) {
           <div>
             <h3 className="rev-title" style={{ margin: 0, fontSize: "15px", fontWeight: "800", color: "#fff", letterSpacing: "-0.2px" }}>Revenue Trend</h3>
             <p className="rev-total" style={{ margin: "2px 0 0", fontSize: "20px", fontWeight: "800", color: C.green, letterSpacing: "-0.5px" }}>
-              {fmt(Math.round(animatedTotal))}
+              {money(Math.round(animatedTotal), { decimals: 0 })}
             </p>
           </div>
         </div>
@@ -251,9 +253,9 @@ export default function RevenueChart({ bookings }) {
         borderTop: "1px solid rgba(255,255,255,0.05)",
       }}>
         {[
-          { label: "Avg Monthly", value: fmt(avgMonthly), color: "#fff" },
+          { label: "Avg Monthly", value: money(avgMonthly, { decimals: 0 }), color: "#fff" },
           { label: "Total Bookings", value: totalCount, color: "#fff" },
-          { label: "Per Booking", value: fmt(avgPerBk), color: C.green },
+          { label: "Per Booking", value: money(avgPerBk, { decimals: 0 }), color: C.green },
         ].map(({ label, value, color }) => (
           <div key={label} style={{ textAlign: "center" }}>
             <p style={{ margin: 0, fontSize: "10px", color: C.dim, fontWeight: "600", textTransform: "uppercase", letterSpacing: "0.05em" }}>{label}</p>

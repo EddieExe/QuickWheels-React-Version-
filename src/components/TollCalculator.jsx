@@ -1,5 +1,16 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { API_KEYS } from "../utils/apiConfig";
+import { ROUTES_BASE } from "../utils/mapsApi";
+
+// Tolls are charged in rupees on Indian highways. Show them with the currency Google reports for the route
+// (not a fixed rupee sign), so a price in another currency is never labelled as rupees.
+const formatToll = (n, code = "INR") => {
+  try {
+    return new Intl.NumberFormat("en-IN", { style: "currency", currency: code, maximumFractionDigits: 0 }).format(Number(n) || 0);
+  } catch {
+    return `${code} ${Math.round(Number(n) || 0)}`;
+  }
+};
 
 /**
  * TollCalculator — uses Google Routes API for real toll data
@@ -8,32 +19,20 @@ export default function TollCalculator({ pickup, dropoff }) {
   const [tollData, setTollData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const latest = useRef(0); // only the newest request may update the screen (a slow old answer must not overwrite it)
 
   useEffect(() => {
     if (pickup && dropoff) calculateTolls();
   }, [pickup, dropoff]);
 
-  async function geocode(address) {
-    const res = await fetch(
-      `/maps-geocode/maps/api/geocode/json?address=${encodeURIComponent(address)}&key=${API_KEYS.GOOGLE_MAPS}`,
-    );
-    const data = await res.json();
-    if (!data.results?.length)
-      throw new Error(`Geocode failed for: ${address}`);
-    const { lat, lng } = data.results[0].geometry.location;
-    return { latitude: lat, longitude: lng };
-  }
-
   async function calculateTolls() {
+    const reqId = ++latest.current;
+    const stale = () => reqId !== latest.current;
     setLoading(true);
     setError(null);
     try {
-      const [origin, destination] = await Promise.all([
-        geocode(pickup),
-        geocode(dropoff),
-      ]);
-
-      const res = await fetch("/routes-api/directions/v2:computeRoutes", {
+      // Routes accepts plain addresses, so no separate geocoding step is needed.
+      const res = await fetch(`${ROUTES_BASE}/directions/v2:computeRoutes`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -46,8 +45,8 @@ export default function TollCalculator({ pickup, dropoff }) {
           ].join(","),
         },
         body: JSON.stringify({
-          origin: { location: { latLng: origin } },
-          destination: { location: { latLng: destination } },
+          origin: { address: pickup },
+          destination: { address: dropoff },
           travelMode: "DRIVE",
           routingPreference: "TRAFFIC_AWARE",
           extraComputations: ["TOLLS"],
@@ -56,15 +55,18 @@ export default function TollCalculator({ pickup, dropoff }) {
       });
 
       const data = await res.json();
-      console.log("[Routes API] toll response:", JSON.stringify(data, null, 2));
+      if (stale()) return;
 
       const route = data.routes?.[0];
       const tollInfo = route?.travelAdvisory?.tollInfo;
       const legTolls = route?.legs?.[0]?.travelAdvisory?.tollInfo;
       const active = tollInfo || legTolls;
 
-      if (!active?.estimatedPrice?.length) {
-        // Route API returned no toll data — means no tolls or not available
+      if (active && !active.estimatedPrice?.length) {
+        // Google says the route HAS tolls but could not work out the price. Do not claim "no tolls".
+        setTollData({ hasTolls: true, priceUnknown: true, totalCost: 0, currency: "INR", tolls: [] });
+      } else if (!active?.estimatedPrice?.length) {
+        // No toll information at all: no tolls expected on this route
         setTollData({
           hasTolls: false,
           totalCost: 0,
@@ -99,10 +101,11 @@ export default function TollCalculator({ pickup, dropoff }) {
         });
       }
     } catch (err) {
+      if (stale()) return;
       console.error("[TollCalculator]", err);
       setError("Could not fetch toll data.");
     }
-    setLoading(false);
+    if (!stale()) setLoading(false);
   }
 
   // ── Renders ───────────────────────────────────────────────
@@ -119,6 +122,16 @@ export default function TollCalculator({ pickup, dropoff }) {
       <div className="dashboard-card">
         <CardHeader total={null} />
         <p style={{ ...dimText, color: "#ef4444" }}>{error}</p>
+      </div>
+    );
+
+  if (tollData?.priceUnknown)
+    return (
+      <div className="dashboard-card">
+        <CardHeader total={null} />
+        <div style={{ padding: "16px", textAlign: "center", color: "#f59e0b", fontSize: "13px", fontWeight: "600" }}>
+          🚧 This route has tolls, but the price could not be estimated. Keep some cash or FASTag balance ready.
+        </div>
       </div>
     );
 
@@ -142,7 +155,7 @@ export default function TollCalculator({ pickup, dropoff }) {
 
   return (
     <div className="dashboard-card">
-      <CardHeader total={tollData.totalCost} />
+      <CardHeader total={tollData.totalCost} currency={tollData.currency} />
 
       <div
         style={{
@@ -184,7 +197,7 @@ export default function TollCalculator({ pickup, dropoff }) {
             <div
               style={{ color: "#f59e0b", fontSize: "14px", fontWeight: "700" }}
             >
-              ₹{toll.cost}
+              ~{formatToll(toll.cost, tollData.currency)}
             </div>
           </div>
         ))}
@@ -203,18 +216,21 @@ export default function TollCalculator({ pickup, dropoff }) {
       >
         🚗 {tollData.tolls.length} toll plaza
         {tollData.tolls.length !== 1 ? "s" : ""} · Total:{" "}
-        <strong style={{ color: "#f59e0b" }}>₹{tollData.totalCost}</strong>
+        <strong style={{ color: "#f59e0b" }}>{formatToll(tollData.totalCost, tollData.currency)}</strong>
         {tollData.distanceKm && (
           <span style={{ marginLeft: "8px", opacity: 0.6 }}>
             · {tollData.distanceKm} km
           </span>
         )}
+        <div style={{ marginTop: "4px", fontSize: "10px", opacity: 0.6 }}>
+          The total is Google Maps&apos; estimate. The split per plaza is approximate.
+        </div>
       </div>
     </div>
   );
 }
 
-function CardHeader({ total }) {
+function CardHeader({ total, currency }) {
   return (
     <div className="dashboard-card-header">
       <span className="icon">💰</span>
@@ -228,7 +244,7 @@ function CardHeader({ total }) {
             color: "#f59e0b",
           }}
         >
-          {total > 0 ? `₹${total}` : "No Tolls"}
+          {total > 0 ? formatToll(total, currency) : "No Tolls"}
         </span>
       )}
     </div>

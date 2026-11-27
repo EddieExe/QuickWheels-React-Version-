@@ -1,0 +1,93 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // ── helpers for the private booking files below (each check reads at most 2 Firestore documents) ──
+    function signedIn() {
+      return request.auth != null;
+    }
+    function userDoc() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.token.email)).data;
+    }
+    function bookingDoc(bookingId) {
+      return firestore.get(/databases/(default)/documents/bookings/$(bookingId)).data;
+    }
+    function isAdminUser() {
+      return userDoc().get("isAdmin", false) == true;
+    }
+    // The owner of a dealer record (works while the dealer is still "pending" at sign-up, too).
+    // Decided from the signed-in user's own profile, NOT from the dealer record: the dealer record is public, so the
+    // owner's email is no longer kept in it (it lives in dealers/{id}/private/profile).
+    function isDealerOwner(dealerId) {
+      return signedIn() &&
+        userDoc().get("isDealer", false) == true &&
+        userDoc().get("dealerId", "") == dealerId;
+    }
+    function isApprovedDealerOf(bookingId) {
+      return userDoc().get("isDealer", false) == true &&
+        userDoc().get("dealerStatus", "") == "approved" &&
+        userDoc().get("dealerId", "") == bookingDoc(bookingId).dealerId;
+    }
+
+    // ── Profile images: public read, signed-in write, images only, 5 MB max (your existing rule, unchanged) ──
+    match /profile-images/{fileName} {
+      allow read: if true;
+      allow write: if request.auth != null
+                   && request.resource.size < 5 * 1024 * 1024
+                   && request.resource.contentType.matches('image/.*');
+    }
+
+    // ── Dealer verification documents (GST cert, business registration, owner ID, insurance, bank proof) ──
+    // CHANGED: the documents belong to the dealer. Only that dealer's owner can ADD or REPLACE files.
+    // The admin can only READ them (to verify or reject). Images or PDFs, up to 10 MB.
+    // (Deleting goes through the deleteDealerDocument server function.)
+    match /dealers/{dealerId}/documents/{fileName} {
+      allow read: if signedIn() && (isDealerOwner(dealerId) || isAdminUser());
+      allow write: if signedIn()
+                   && isDealerOwner(dealerId)
+                   && request.resource.size < 10 * 1024 * 1024
+                   && (
+                        request.resource.contentType.matches('image/.*')
+                        || request.resource.contentType == 'application/pdf'
+                      );
+    }
+
+    // ── Commission payment screenshots (proof that a dealer paid their commission) ──
+    // The dealer's owner adds a file once (never replaced or deleted from the browser); the admin can read it.
+    match /dealers/{dealerId}/commission-proofs/{fileName} {
+      allow read: if signedIn() && (isDealerOwner(dealerId) || isAdminUser());
+      allow create: if signedIn()
+                    && isDealerOwner(dealerId)
+                    && resource == null
+                    && request.resource.size < 10 * 1024 * 1024
+                    && (
+                         request.resource.contentType.matches('image/.*')
+                         || request.resource.contentType == 'application/pdf'
+                       );
+      allow update, delete: if false;
+    }
+
+    // ── PRIVATE booking files: inspection photos, handover signatures, customer ID photos ──
+    // Read:   the booking's own customer, the booking's approved dealer, or an admin.
+    // Create: the booking's approved dealer or an admin; images only, under 10 MB.
+    // Files can never be changed or deleted from the browser.
+    match /private/bookings/{bookingId}/{allPaths=**} {
+      allow read: if signedIn() && (
+        bookingDoc(bookingId).userId == request.auth.uid ||
+        isApprovedDealerOf(bookingId) ||
+        isAdminUser()
+      );
+      allow create: if signedIn()
+                    && resource == null
+                    && request.resource.contentType.matches('image/.*')
+                    && request.resource.size < 10 * 1024 * 1024
+                    && (isApprovedDealerOf(bookingId) || isAdminUser());
+      allow update, delete: if false;
+    }
+
+    // Everything else stays locked down until rules are added for it
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

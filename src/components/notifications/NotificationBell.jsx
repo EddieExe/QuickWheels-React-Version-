@@ -1,4 +1,5 @@
 /**
+ * src/components/notifications/NotificationBell.jsx
  * NotificationBell.jsx
  * Bell icon button with unread badge — uses the exact same markup,
  * classes (dnav-bell-btn / dnav-bell-badge), SVG icon, and hover/ring

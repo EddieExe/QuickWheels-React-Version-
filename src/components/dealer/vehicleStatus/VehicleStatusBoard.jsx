@@ -1,4 +1,5 @@
 import { useState, useMemo, useRef, useEffect, useCallback } from "react";
+import useMoney from "../../../hooks/useMoney";
 import {
   VEHICLE_STATUS,
   bulkUpdateVehicleStatus,
@@ -231,6 +232,7 @@ function StatusModal({ car, dealerId, onStatusChange, onClose, anchorRect }) {
 
 // ─── Status Card ──────────────────────────────────────────
 function PremiumStatusCard({ car, dealerId, onStatusChange, isSelected, onSelect, supportsHover }) {
+  const { money } = useMoney();
   const [expanded, setExpanded] = useState(false);
   const [statusModalOpen, setStatusModalOpen] = useState(false);
   const [anchorRect, setAnchorRect] = useState(null);
@@ -412,7 +414,7 @@ function PremiumStatusCard({ car, dealerId, onStatusChange, isSelected, onSelect
               </div>
               <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "4px" }}>
                 {[
-                  ["Price", `$${car.price}/day`],
+                  ["Price", `${money(car.price)}/day`],
                   ["Fuel", car.fuel || "—"],
                   ["Trans.", car.transmission || "—"],
                   ["Seats", car.seats ? `${car.seats}` : "—"],

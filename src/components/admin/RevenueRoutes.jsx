@@ -1,12 +1,9 @@
 // src/components/admin/RevenueRoutes.jsx
 import { useState, useEffect, useMemo, useRef } from "react";
 import { useDateRange } from "../../context/DateRangeContext";
+import useMoney from "../../hooks/useMoney";
+import { bookingRevenueUsd, sumRevenueUsd, countRevenueBookings, revenueDate, isRevenueBooking } from "../../utils/revenueUtils";
 
-function fmt(n, prefix = "₹") {
-  if (n >= 100000) return `${prefix}${(n / 100000).toFixed(1)}L`;
-  if (n >= 1000)   return `${prefix}${(n / 1000).toFixed(1)}K`;
-  return `${prefix}${Math.round(n)}`;
-}
 
 // ── Defensive field readers ──────────────────────────────────────────────────
 // If the booking schema's pickup/dropoff field names ever change (e.g. a form
@@ -63,6 +60,7 @@ export default function RevenueRoutes({
   externalSortBy,
   externalViewMode
 }) {
+  const { money } = useMoney();
   const { filterByRange } = useDateRange();
 
   const [search, setSearch]     = useState(externalSearch   ?? "");
@@ -92,16 +90,17 @@ export default function RevenueRoutes({
       const dropoff = getDropoff(b);
       if (!pickup || !dropoff) return;
       const key = `${pickup}|||${dropoff}`;
-      if (!map[key]) map[key] = { key, pickup, dropoff, bookings: 0, revenue: 0, totalDays: 0, statuses: {}, cars: {} };
+      if (!map[key]) map[key] = { key, pickup, dropoff, bookings: 0, revenue: 0, paid: 0, totalDays: 0, statuses: {}, cars: {} };
       map[key].bookings++;
-      map[key].revenue   += b.total || 0;
+      map[key].revenue   += bookingRevenueUsd(b);
+      if (isRevenueBooking(b)) map[key].paid++;
       map[key].totalDays += b.days  || 0;
       map[key].statuses[b.status] = (map[key].statuses[b.status] || 0) + 1;
       if (b.carModel) map[key].cars[b.carModel] = (map[key].cars[b.carModel] || 0) + 1;
     });
     return Object.values(map).map((r) => ({
       ...r,
-      avgValue: r.bookings > 0 ? r.revenue / r.bookings : 0,
+      avgValue: r.paid > 0 ? r.revenue / r.paid : 0,
       avgDays:  r.bookings > 0 ? r.totalDays / r.bookings : 0,
       topCar:   Object.entries(r.cars).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "—",
     }));
@@ -112,16 +111,17 @@ export default function RevenueRoutes({
     rangeBookings.forEach((b) => {
       const p = getPickup(b);
       if (!p) return;
-      if (!map[p]) map[p] = { location: p, bookings: 0, revenue: 0, destinations: {} };
+      if (!map[p]) map[p] = { location: p, bookings: 0, revenue: 0, paid: 0, destinations: {} };
       map[p].bookings++;
-      map[p].revenue += b.total || 0;
+      map[p].revenue += bookingRevenueUsd(b);
+      if (isRevenueBooking(b)) map[p].paid++;
       const d = getDropoff(b);
       if (d) map[p].destinations[d] = (map[p].destinations[d] || 0) + 1;
     });
     return Object.values(map).map((h) => ({
       ...h,
       topDestination: Object.entries(h.destinations).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "—",
-      avgValue: h.bookings > 0 ? h.revenue / h.bookings : 0,
+      avgValue: h.paid > 0 ? h.revenue / h.paid : 0,
     }));
   }, [rangeBookings]);
 
@@ -130,16 +130,17 @@ export default function RevenueRoutes({
     rangeBookings.forEach((b) => {
       const d = getDropoff(b);
       if (!d) return;
-      if (!map[d]) map[d] = { location: d, bookings: 0, revenue: 0, origins: {} };
+      if (!map[d]) map[d] = { location: d, bookings: 0, revenue: 0, paid: 0, origins: {} };
       map[d].bookings++;
-      map[d].revenue += b.total || 0;
+      map[d].revenue += bookingRevenueUsd(b);
+      if (isRevenueBooking(b)) map[d].paid++;
       const p = getPickup(b);
       if (p) map[d].origins[p] = (map[d].origins[p] || 0) + 1;
     });
     return Object.values(map).map((h) => ({
       ...h,
       topOrigin: Object.entries(h.origins).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "—",
-      avgValue: h.bookings > 0 ? h.revenue / h.bookings : 0,
+      avgValue: h.paid > 0 ? h.revenue / h.paid : 0,
     }));
   }, [rangeBookings]);
 
@@ -166,7 +167,7 @@ export default function RevenueRoutes({
     totalRoutes:   routes.length,
     totalPickups:  pickupHubs.length,
     totalDropoffs: dropoffHubs.length,
-    totalRevenue:  rangeBookings.reduce((sum, b) => sum + (b.total || 0), 0),
+    totalRevenue:  sumRevenueUsd(rangeBookings),
     topRoute:      [...routes].sort((a, b) => b.revenue - a.revenue)[0] ?? null,
     topPickup:     [...pickupHubs].sort((a, b) => b.bookings - a.bookings)[0] ?? null,
   }), [routes, pickupHubs, dropoffHubs, rangeBookings]);
@@ -187,7 +188,7 @@ export default function RevenueRoutes({
       icon: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1Z"/><line x1="4" x2="4" y1="22" y2="15"/></svg>
     },
     {
-      label: "Route Revenue", value: fmt(summary.totalRevenue), color: "#f59e0b",
+      label: "Route Revenue", value: money(summary.totalRevenue, { compact: true }), color: "#f59e0b",
       icon: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" x2="12" y1="2" y2="22"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
     },
     {
@@ -374,7 +375,7 @@ export default function RevenueRoutes({
                   {/* Metrics */}
                   <div className="route-metrics" style={{ display: "flex", gap: "20px", alignItems: "center", flexShrink: 0 }}>
                     <div style={{ textAlign: "right" }}>
-                      <p style={{ margin: 0, color, fontWeight: "800", fontSize: "14px" }}>{fmt(route.revenue)}</p>
+                      <p style={{ margin: 0, color, fontWeight: "800", fontSize: "14px" }}>{money(route.revenue, { compact: true })}</p>
                       <p style={{ margin: 0, color: "rgba(255,255,255,0.3)", fontSize: "9px", fontWeight: "700", letterSpacing: "0.08em" }}>REVENUE</p>
                     </div>
                     <div style={{ textAlign: "right" }}>
@@ -404,9 +405,9 @@ export default function RevenueRoutes({
                 >
                   <div className="route-details-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: "8px", paddingTop: "14px" }}>
                     {[
-                      ["Total Revenue",     fmt(route.revenue),              color    ],
+                      ["Total Revenue",     money(route.revenue, { compact: true }),              color    ],
                       ["Total Bookings",    route.bookings,                  "#fff"   ],
-                      ["Avg Booking Value", fmt(route.avgValue),             "#22c55e"],
+                      ["Avg Booking Value", money(route.avgValue, { compact: true }),             "#22c55e"],
                       ["Avg Trip Duration", `${route.avgDays.toFixed(1)}d`,  "#4ce3f7"],
                       ["Most Popular Car",  route.topCar,                    "#a855f7"],
                       ["Revenue Share",     `${revPct}%`,                    color    ],
@@ -474,7 +475,7 @@ export default function RevenueRoutes({
 
                 <div className="hub-metrics" style={{ display: "flex", gap: "20px", flexShrink: 0 }}>
                   <div style={{ textAlign: "right" }}>
-                    <p style={{ margin: 0, color, fontWeight: "800", fontSize: "14px" }}>{fmt(hub.revenue)}</p>
+                    <p style={{ margin: 0, color, fontWeight: "800", fontSize: "14px" }}>{money(hub.revenue, { compact: true })}</p>
                     <p style={{ margin: 0, color: "rgba(255,255,255,0.3)", fontSize: "9px", fontWeight: "700", letterSpacing: "0.08em" }}>REVENUE</p>
                   </div>
                   <div style={{ textAlign: "right" }}>

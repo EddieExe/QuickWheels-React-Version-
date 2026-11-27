@@ -577,10 +577,21 @@ function Booking() {
 
   const today = new Date();
   const todayStr = today.toISOString().split("T")[0];
-  const maxDate = new Date();
-  maxDate.setMonth(maxDate.getMonth() + 1);
-  const maxDateStr = maxDate.toISOString().split("T")[0];
-  const currentYear = today.getFullYear();
+  const maxPickupDate = new Date();
+  maxPickupDate.setDate(maxPickupDate.getDate() + 90);
+  const maxPickupDateStr = maxPickupDate.toISOString().split("T")[0];
+
+  // Dynamic dropoff limits based on selected pickup date
+  const pickupDateObj = formData.pickupDate
+    ? new Date(formData.pickupDate + "T00:00:00")
+    : today;
+  const minDropoffObj = new Date(pickupDateObj);
+  minDropoffObj.setDate(minDropoffObj.getDate() + 1);
+  const minDropoffStr = minDropoffObj.toISOString().split("T")[0];
+
+  const maxDropoffObj = new Date(pickupDateObj);
+  maxDropoffObj.setDate(maxDropoffObj.getDate() + 30);
+  const maxDropoffStr = maxDropoffObj.toISOString().split("T")[0];
 
   // Get unique countries list
   const countries = Object.keys(locationData);
@@ -703,9 +714,26 @@ function Booking() {
   }
 
   function handleChange(e) {
-    setFormData({ ...formData, [e.target.name]: e.target.value });
-    if (errors[e.target.name]) {
-      setErrors({ ...errors, [e.target.name]: "" });
+    const { name, value } = e.target;
+    if (name === "pickupDate") {
+      setFormData((prev) => {
+        const next = { ...prev, pickupDate: value };
+        if (prev.dropoffDate) {
+          const p = new Date(value + "T00:00:00");
+          const d = new Date(prev.dropoffDate + "T00:00:00");
+          const maxD = new Date(p);
+          maxD.setDate(maxD.getDate() + 30);
+          if (d <= p || d > maxD) {
+            next.dropoffDate = "";
+          }
+        }
+        return next;
+      });
+    } else {
+      setFormData({ ...formData, [name]: value });
+    }
+    if (errors[name]) {
+      setErrors({ ...errors, [name]: "" });
     }
   }
 
@@ -756,25 +784,31 @@ function Booking() {
     const pickupLocation = `${city}, ${state}, ${country}`;
     const dropoffLocation = `${dropoffCity}, ${dropoffState}, ${dropoffCountry}`;
 
-    const pickup_ = new Date(pickupDate);
-    const dropoff_ = new Date(dropoffDate);
+    const pickup_ = new Date(pickupDate + "T00:00:00");
+    const dropoff_ = new Date(dropoffDate + "T00:00:00");
     const todayMidnight = new Date();
     todayMidnight.setHours(0, 0, 0, 0);
+
+    const maxPickup = new Date(todayMidnight);
+    maxPickup.setDate(maxPickup.getDate() + 90);
 
     if (!pickupDate) {
       newErrors.pickupDate = "Please select a pickup date.";
     } else if (pickup_ < todayMidnight) {
       newErrors.pickupDate = "Pickup date cannot be in the past.";
-    } else if (pickup_.getFullYear() !== currentYear) {
-      newErrors.pickupDate = `Booking must be within ${currentYear}.`;
+    } else if (pickup_ > maxPickup) {
+      newErrors.pickupDate = "Pickup date must be within 90 days from today.";
     }
+
+    const maxDropoff = new Date(pickup_);
+    maxDropoff.setDate(maxDropoff.getDate() + 30);
 
     if (!dropoffDate) {
       newErrors.dropoffDate = "Please select a drop-off date.";
     } else if (dropoff_ <= pickup_) {
       newErrors.dropoffDate = "Drop-off must be at least 1 day after pickup.";
-    } else if (dropoff_ > maxDate) {
-      newErrors.dropoffDate = "Maximum rental period is 1 month.";
+    } else if (dropoff_ > maxDropoff) {
+      newErrors.dropoffDate = "Maximum rental duration is 30 days.";
     }
 
     if (Object.keys(newErrors).length > 0) {
@@ -1092,7 +1126,7 @@ function Booking() {
                     onChange={handleChange}
                     onClick={openDatePicker}
                     min={todayStr}
-                    max={maxDateStr}
+                    max={maxPickupDateStr}
                     required
                   />
                   {errors.pickupDate && (
@@ -1107,8 +1141,9 @@ function Booking() {
                     value={formData.dropoffDate}
                     onChange={handleChange}
                     onClick={openDatePicker}
-                    min={formData.pickupDate || todayStr}
-                    max={maxDateStr}
+                    min={minDropoffStr}
+                    max={maxDropoffStr}
+                    disabled={!formData.pickupDate}
                     required
                   />
                   {errors.dropoffDate && (

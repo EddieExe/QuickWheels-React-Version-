@@ -416,6 +416,11 @@ export default function EmergencyHub({ booking, onOpenContactModal, onRouteSelec
       loadedRef.current = true;
       loadEmergencyData();
     }
+    // loadEmergencyData is intentionally omitted: it's redefined every
+    // render (not memoized), and loadedRef already guarantees this only
+    // ever runs once per mount — adding it here would re-fire the effect
+    // on every render instead.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   async function loadEmergencyData() {

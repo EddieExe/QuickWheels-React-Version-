@@ -40,6 +40,19 @@ function haversine(lat1, lng1, lat2, lng2) {
   return (R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))).toFixed(1);
 }
 
+// Evenly spaced points from a→b (inclusive of both ends). Straight-line
+// approximation of the route — good enough for "roughly along the way"
+// fuel-stop coverage without pulling in the Directions API + polyline
+// decoding just for this sidebar.
+function interpolatePoints(a, b, count) {
+  const pts = [];
+  for (let i = 0; i < count; i++) {
+    const t = count === 1 ? 0 : i / (count - 1);
+    pts.push({ lat: a.lat + (b.lat - a.lat) * t, lng: a.lng + (b.lng - a.lng) * t });
+  }
+  return pts;
+}
+
 function extractAmenities(types = []) {
   const map = {
     restaurant: '🍽️ Food', cafe: '☕ Café', car_wash: '🚿 Car Wash',
@@ -125,6 +138,7 @@ export default function FuelStationsList({ pickup, dropoff, onSelectStation }) {
   const [error,       setError]       = useState(null);
   const [filter,      setFilter]      = useState('all');
   const [sourceLabel, setSourceLabel] = useState('');
+  const [routeMode,   setRouteMode]   = useState(false);   // true = list order is pickup→dropoff, not distance
   const [userCoords,  setUserCoords]  = useState(null);   // store GPS for route URLs
   const [expanded,    setExpanded]    = useState(null);   // expanded card id
   const containerRef = useRef(null);
@@ -146,49 +160,100 @@ export default function FuelStationsList({ pickup, dropoff, onSelectStation }) {
     if (!apiKey) { setError('API key not configured.'); setLoading(false); return; }
 
     try {
-      let searchLat, searchLng, uLat, uLng;
+      // GPS is best-effort and now only feeds "X km away" personalization
+      // and the turn-by-turn origin — it no longer decides WHERE we
+      // search. The route (pickup → dropoff) does that below.
+      let uLat, uLng;
       try {
         const gps = await getUserGPS();
-        searchLat = gps.lat; searchLng = gps.lng;
-        uLat = gps.lat;      uLng = gps.lng;
+        uLat = gps.lat; uLng = gps.lng;
         setUserCoords({ lat: gps.lat, lng: gps.lng });
-        setSourceLabel('near your location');
       } catch {
-        if (pickup) {
-          const loc = await geocodeREST(pickup, apiKey);
-          searchLat = loc.lat; searchLng = loc.lng;
-          setSourceLabel(`near ${pickup.split(',')[0]}`);
-        } else {
-          setError('Enable location access to find nearby fuel stations.');
-          setLoading(false); return;
-        }
+        // No GPS — fine, distances just show relative to pickup instead.
       }
 
-      const queries = [
-        'petrol pump fuel station',
-        'HP Indian Oil BPCL Shell petrol pump',
-        'CNG station gas station',
-      ];
+      let pickupCoords = null;
+      if (pickup) {
+        try { pickupCoords = await geocodeREST(pickup, apiKey); }
+        catch (e) { console.warn('[FuelStations] Could not geocode pickup:', e.message); }
+      }
 
-      const all = [];
-      await Promise.allSettled(queries.map(async q => {
-        const data = await searchPlaces(q, searchLat, searchLng, apiKey, 10000);
-        if (data.places?.length) all.push(...data.places);
+      let dropoffCoords = null;
+      if (dropoff) {
+        try { dropoffCoords = await geocodeREST(dropoff, apiKey); }
+        catch (e) { console.warn('[FuelStations] Could not geocode dropoff, searching near pickup only:', e.message); }
+      }
+
+      // ── Build search waypoints ──
+      // With both ends known, sample points along the pickup → dropoff
+      // line (a straight-line approximation of the drive) so stations
+      // near the middle or far end of a long trip show up too, not just
+      // ones clustered around pickup. More waypoints for longer routes.
+      let waypoints, searchLat, searchLng;
+      if (pickupCoords && dropoffCoords) {
+        const routeKm = parseFloat(haversine(pickupCoords.lat, pickupCoords.lng, dropoffCoords.lat, dropoffCoords.lng));
+        const count = routeKm < 60 ? 3 : routeKm < 150 ? 5 : 6;
+        waypoints = interpolatePoints(pickupCoords, dropoffCoords, count);
+        setSourceLabel(`along the route to ${dropoff.split(',')[0]}`);
+        searchLat = uLat ?? pickupCoords.lat;
+        searchLng = uLng ?? pickupCoords.lng;
+      } else if (pickupCoords) {
+        waypoints = [pickupCoords];
+        setSourceLabel(`near ${pickup.split(',')[0]}`);
+        searchLat = uLat ?? pickupCoords.lat;
+        searchLng = uLng ?? pickupCoords.lng;
+      } else if (uLat && uLng) {
+        waypoints = [{ lat: uLat, lng: uLng }];
+        setSourceLabel('near your location');
+        searchLat = uLat;
+        searchLng = uLng;
+      } else {
+        setError('Enable location access to find nearby fuel stations.');
+        setLoading(false); return;
+      }
+
+      const searchRadius = waypoints.length > 1 ? 20000 : 10000;
+      const query = 'petrol pump fuel station CNG gas station HP Indian Oil BPCL Shell';
+      const isRouteMode = waypoints.length > 1;
+      setRouteMode(isRouteMode);
+      const perWaypointCap = isRouteMode ? 4 : 12;
+
+      // Cap candidates per waypoint (not globally) and keep them ordered
+      // pickup → dropoff. A global "closest to pickup" sort here would
+      // silently push every dropoff-end station off the final list even
+      // though the route search found them — exactly defeating the point
+      // of searching along the route instead of one circle around pickup.
+      const seen = new Set();
+      const perWaypointResults = [];
+      await Promise.allSettled(waypoints.map(async (wp, idx) => {
+        const data = await searchPlaces(query, wp.lat, wp.lng, apiKey, searchRadius);
+        const places = (data.places || [])
+          .filter(p => !seen.has(p.id))
+          .map(p => ({
+            place: p,
+            distToWaypoint: parseFloat(haversine(wp.lat, wp.lng, p.location?.latitude, p.location?.longitude)),
+          }))
+          .sort((a, b) => a.distToWaypoint - b.distToWaypoint)
+          .slice(0, perWaypointCap);
+
+        places.forEach(({ place }) => seen.add(place.id));
+        perWaypointResults[idx] = places.map(({ place }) => place);
       }));
 
-      const seen = new Set();
-      const unique = all.filter(p => {
-        if (seen.has(p.id)) return false;
-        seen.add(p.id); return true;
-      });
+      const unique = perWaypointResults.flat();
 
-      if (!unique.length) { setError('No fuel stations found nearby.'); setLoading(false); return; }
+      if (!unique.length) {
+        setError(isRouteMode ? 'No fuel stations found along this route.' : 'No fuel stations found nearby.');
+        setLoading(false); return;
+      }
 
-      const formatted = unique
+      let formatted = unique
         .map(p => formatStation(p, searchLat, searchLng, uLat, uLng, apiKey))
-        .filter(s => s.businessStatus !== 'CLOSED_PERMANENTLY')
-        .sort((a, b) => a.dist - b.dist)
-        .slice(0, 12);
+        .filter(s => s.businessStatus !== 'CLOSED_PERMANENTLY');
+
+      formatted = isRouteMode
+        ? formatted.slice(0, 15) // keep pickup → dropoff order
+        : formatted.sort((a, b) => a.dist - b.dist).slice(0, 12);
 
       setStations(formatted);
     } catch (err) {
@@ -201,11 +266,21 @@ export default function FuelStationsList({ pickup, dropoff, onSelectStation }) {
   useEffect(() => {
     const timer = setTimeout(() => load(), 0);
     return () => clearTimeout(timer);
+    // load is intentionally omitted: it's redefined every render (not
+    // memoized), and this is only meant to re-run when pickup/dropoff
+    // actually change — adding it here would re-fetch on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pickup, dropoff]);
 
+  // Route mode: load() already ordered these pickup → dropoff — re-sorting
+  // by dist-from-pickup here would push dropoff-end stations to the
+  // bottom, the exact bug the per-waypoint capping above was fixing.
+  // "Closest" is an explicit override of that: when picked, always sort
+  // nearest-first regardless of route mode, so there's still a way to
+  // see proximity even when browsing a long route.
   const filtered = [...stations]
-    .filter(s => filter === 'open' ? s.open === true : true)
-    .sort((a, b) => a.dist - b.dist);
+    .filter(s => filter === 'open' ? s.open === true : true);
+  if (filter === 'closest' || !routeMode) filtered.sort((a, b) => a.dist - b.dist);
 
   if (loading) return (
     <div style={{ padding: '24px', textAlign: 'center' }}>
@@ -248,6 +323,7 @@ export default function FuelStationsList({ pickup, dropoff, onSelectStation }) {
         {[
           { key: 'all',      label: `All (${stations.length})` },
           { key: 'open',     label: '🟢 Open Now' },
+          { key: 'closest',  label: '📍 Closest' },
         ].map(({ key, label }) => (
           <button key={key} onClick={() => setFilter(key)} style={{
             padding: '4px 12px', borderRadius: '20px', cursor: 'pointer',

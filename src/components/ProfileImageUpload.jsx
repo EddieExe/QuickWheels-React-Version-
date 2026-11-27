@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useRef } from 'react';
 import { uploadToCloudinary } from '../utils/uploadImage';
 import { useAuth } from '../context/AuthContext';
 
@@ -13,14 +13,23 @@ export default function ProfileImageUpload({ currentImageUrl, onImageUpdate }) {
   const { user } = useAuth();
   const [image, setImage] = useState(null);
   const [preview, setPreview] = useState(currentImageUrl || null);
+  const [prevImageUrl, setPrevImageUrl] = useState(currentImageUrl || null);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
   const fileInputRef = useRef(null);
 
-  useEffect(() => {
+  // FIX: previously a useEffect that called setPreview(currentImageUrl)
+  // whenever the prop changed — ESLint's react-hooks/set-state-in-effect
+  // flags this because syncing a prop into state via an effect causes an
+  // extra render pass (render → commit → effect → re-render). React's own
+  // docs recommend this pattern instead: compare against the last-seen
+  // prop value and adjust state directly during render. React special-cases
+  // this so it doesn't cause the extra flicker/render an effect would.
+  if (currentImageUrl !== prevImageUrl) {
+    setPrevImageUrl(currentImageUrl || null);
     setPreview(currentImageUrl || null);
-  }, [currentImageUrl]);
+  }
 
   function validateFile(file) {
     if (!ALLOWED_TYPES.includes(file.type)) {
@@ -59,9 +68,17 @@ export default function ProfileImageUpload({ currentImageUrl, onImageUpdate }) {
     setError('');
 
     try {
-      const result = await uploadToCloudinary(image, (progress) => {
-        setUploadProgress(progress);
-      });
+      // FIX: uploadToCloudinary(image, onProgress) with no folder argument
+      // meant every profile picture (customer, dealer, admin) landed in the
+      // default "dealer_cars" folder alongside car listing photos — this is
+      // exactly what showed up mixed together in the Cloudinary dashboard.
+      const result = await uploadToCloudinary(
+        image,
+        (progress) => {
+          setUploadProgress(progress);
+        },
+        "customer_profiles"
+      );
 
       setPreview(result.url);
       onImageUpdate(result.url);

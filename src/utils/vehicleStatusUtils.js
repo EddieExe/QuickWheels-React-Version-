@@ -1,6 +1,7 @@
 // src/utils/vehicleStatusUtils.js
-import { doc, updateDoc, collection, addDoc, query, where, getDocs, orderBy } from "firebase/firestore";
+import { doc, getDoc, updateDoc, collection, addDoc, query, where, getDocs, orderBy } from "firebase/firestore";
 import { db } from "../firebase";
+import { normalizeBookingStatus, BOOKING_STATUS } from "./statusTransitions";
 
 // Vehicle status definitions - consistent keys
 export const VEHICLE_STATUS = {
@@ -352,13 +353,23 @@ export const checkAutoTransition = async (car, booking) => {
     return { newStatus: "available", reason: "Customer no-show" };
   }
   
-  // Trip started - should be on_trip
-  if (car.status === "pickup_awaited" && booking.status === "active") {
+  // Trip started - should be on_trip. The trip only truly starts once payment
+  // is confirmed (ongoing_trip); the old check looked for the legacy "active".
+  const stage = normalizeBookingStatus(booking);
+  if (car.status === "pickup_awaited" && stage === BOOKING_STATUS.ONGOING_TRIP) {
     return { newStatus: "on_trip", reason: "Trip started" };
   }
-  
-  // Trip ended - should be return_pending
-  if (car.status === "on_trip" && booking.status === "completed") {
+
+  // Customer is back with the car - awaiting return inspection
+  if (
+    car.status === "on_trip" &&
+    [BOOKING_STATUS.DRIVER_ARRIVED, BOOKING_STATUS.RETURN_INSPECTED, BOOKING_STATUS.EXTRA_CHARGES].includes(stage)
+  ) {
+    return { newStatus: "return_pending", reason: "Driver arrived back" };
+  }
+
+  // Booking closed - car is back in the pool via cleaning/inspection
+  if (car.status === "on_trip" && stage === BOOKING_STATUS.JOURNEY_COMPLETED) {
     return { newStatus: "return_pending", reason: "Trip completed" };
   }
   

@@ -4,13 +4,15 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { db } from "../firebase";
-import { doc, getDoc, collection, query, where, getDocs } from "firebase/firestore";
+import { doc, getDoc, collection, query, where, getDocs, onSnapshot } from "firebase/firestore";
+import ErrorBoundary from "../components/Errorboundary";
 import RouteMap from "../components/RouteMap";
 import WeatherWidget from "../components/WeatherWidget";
 import TripTimeline from "../components/TripTimeline";
 import TollCalculator from "../components/TollCalculator";
 import AttractionsNearby from "../components/AttractionsNearby";
 import LiveNavigation from "../components/LiveNavigation";
+import useDealerRoute from "../hooks/useDealerRoute";
 import EmergencyHub from "../components/emergency/emergencyHub";
 import AssistanceRequest from "../components/assistance/AssistanceRequest";
 import TripExtensionModal from "../components/TripExtensionModal";
@@ -96,49 +98,32 @@ const SECTIONS = [
     icon: ICONS.fuel,
     label: "Fuel Stations En Route",
     accent: "#f97316",
-    render: ({ b, onRouteSelect }) => <FuelStationsList pickup={b.pickup} dropoff={b.dropoff} onSelectStation={onRouteSelect} />,
+    render: ({ rb, onRouteSelect }) => <FuelStationsList pickup={rb.pickup} dropoff={rb.dropoff} onSelectStation={onRouteSelect} />,
   },
   {
     id: "service",
     icon: ICONS.service,
     label: "Service Centers",
     accent: "#3b82f6",
-    render: ({ b, onRouteSelect }) => <ServiceCentersList pickup={b.pickup} dropoff={b.dropoff} onSelectCenter={onRouteSelect} />,
+    render: ({ rb, onRouteSelect }) => <ServiceCentersList pickup={rb.pickup} dropoff={rb.dropoff} onSelectCenter={onRouteSelect} />,
   },
   {
     id: "extension",
     icon: ICONS.extension,
     label: "Extend Trip",
     accent: "#a855f7",
-    render: ({ b, close, onBookingUpdate }) => (
-      <TripExtensionModal
-        booking={b}
-        onClose={close}
-        onExtended={(result) => {
-          onBookingUpdate((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  dropoffDate: result.newDropoffDate,
-                  days: result.newDays,
-                  total: result.newTotal,
-                  extensionDays: (prev.extensionDays || 0) + result.extensionDays,
-                  extensionCost: (prev.extensionCost || 0) + result.extensionCost,
-                  lateReturnNotified: false,
-                }
-              : prev,
-          );
-          close();
-        }}
-      />
-    ),
+    // A request, not an instant change: the dealer approves or rejects (or it is
+    // confirmed automatically after 60 minutes). The booking updates LIVE below when
+    // that happens, so there is nothing to patch locally here. (The old handler bumped
+    // `days` and `total` itself, which made a second extension quote the wrong rate.)
+    render: ({ b, close }) => <TripExtensionModal booking={b} onClose={close} />,
   },
   {
     id: "toll",
     icon: ICONS.toll,
     label: "Toll Calculator",
     accent: "#eab308",
-    render: ({ b }) => <TollCalculator pickup={b.pickup} dropoff={b.dropoff} />,
+    render: ({ rb }) => <TollCalculator pickup={rb.pickup} dropoff={rb.dropoff} />,
   },
   {
     id: "documents",
@@ -166,7 +151,7 @@ const SECTIONS = [
     icon: ICONS.attractions,
     label: "Explore Destination",
     accent: "#06b6d4",
-    render: ({ b, onRouteSelect }) => <AttractionsNearby dropoff={b.dropoff} pickup={b.pickup} onRouteSelect={onRouteSelect} />,
+    render: ({ b, rb, onRouteSelect }) => <AttractionsNearby dropoff={b.dropoff} pickup={rb.pickup} onRouteSelect={onRouteSelect} />,
   },
 ];
 
@@ -326,12 +311,21 @@ const DEMO_BOOKING = {
 const MOBILE_VIEWS = ["nav", "map", "menu"];
 
 export default function TripDashboard() {
+  return (
+    <ErrorBoundary label="Trip Dashboard">
+      <TripDashboardInner />
+    </ErrorBoundary>
+  );
+}
+
+function TripDashboardInner() {
   const { user }                         = useAuth();
   const navigate                         = useNavigate();
   const { bookingId }                    = useParams();
   const [booking,       setBooking]      = useState(null);
   const [loading,       setLoading]      = useState(true);
   const [isDemoMode,    setIsDemoMode]   = useState(false);
+  const [awaitingApproval, setAwaitingApproval] = useState(false);
   const [activeSection, setActiveSection] = useState(null);
   const [routeTarget,   setRouteTarget]  = useState(null);
   const rightPanelRef                    = useRef(null);
@@ -387,21 +381,46 @@ export default function TripDashboard() {
     }
   }, [activeSection]);
 
+  // Keep the open booking LIVE. The page used to read it once, so when the dealer
+  // approved an extension (or the 60-minute timer confirmed it) the customer kept
+  // seeing the old return date until they reloaded.
+  const liveId = booking?.id;
+  useEffect(() => {
+    if (!liveId || isDemoMode || String(liveId).startsWith("demo")) return;
+    return onSnapshot(
+      doc(db, "bookings", liveId),
+      (snap) => {
+        if (snap.exists() && snap.data().userId === user?.uid) {
+          setBooking((prev) => (prev && prev.id === snap.id ? { ...prev, ...snap.data(), id: snap.id } : prev));
+        }
+      },
+      (err) => console.error("[TripDashboard] live booking listener:", err),
+    );
+  }, [liveId, isDemoMode, user?.uid]);
+
   const loadBooking = useCallback(async () => {
     setLoading(true);
     try {
       const snap = await getDoc(doc(db, "bookings", bookingId));
-      if (snap.exists()) setBooking({ id: snap.id, ...snap.data() });
+      if (snap.exists() && snap.data().userId === user?.uid) {
+        setBooking({ id: snap.id, ...snap.data() });
+      } else {
+        // Not found, or belongs to someone else — never show it, and
+        // don't leave a previously-loaded booking stale on screen.
+        setBooking(null);
+      }
     } catch (e) {
       console.error(e);
+      setBooking(null);
     } finally {
       setLoading(false);
     }
-  }, [bookingId]);
+  }, [bookingId, user]);
 
   const loadActiveBooking = useCallback(async () => {
     setLoading(true);
     setBooking(null);
+    setAwaitingApproval(false);
     if (!user) {
       setLoading(false);
       return;
@@ -418,18 +437,28 @@ export default function TripDashboard() {
         "upcoming_trip",
         "confirmed",
       ];
+      // Single-field query (no composite index needed) — status filtering
+      // and priority sort both happen client-side below.
       const snap = await getDocs(
         query(
           collection(db, "bookings"),
           where("userId", "==", user.uid),
-          where("status", "in", priorityOrder),
         ),
       );
       if (snap.empty) {
         setBooking(null);
         return;
       }
-      const candidates = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const all = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      // A brand-new booking is "pending_approval" until the dealer confirms it (or the
+      // 60-minute auto-confirm). It isn't a live trip yet, so it isn't listed — but
+      // say why instead of leaving a bare "No Active Trip".
+      setAwaitingApproval(all.some((b) => b.status === "pending_approval"));
+      const candidates = all.filter((b) => priorityOrder.includes(b.status));
+      if (candidates.length === 0) {
+        setBooking(null);
+        return;
+      }
       candidates.sort(
         (a, b) => priorityOrder.indexOf(a.status) - priorityOrder.indexOf(b.status),
       );
@@ -465,6 +494,18 @@ export default function TripDashboard() {
   }, [loadActiveBooking]);
 
   const closeSection = useCallback(() => setActiveSection(null), []);
+
+  /* ── Which route is shown (see hooks/useDealerRoute.js) ──
+     `routeTarget` (state above) is only a place picked from search / fuel stations. The
+     hook combines it with the dealer's position and the person's location, and tells the
+     map and the left panel what to draw (`hold` = not known yet, draw nothing). */
+  const dr = useDealerRoute({
+    booking,
+    isDemoMode,
+    customTarget: routeTarget,
+    clearCustom: () => setRouteTarget(null),
+  });
+
 
 
   /* ── Loading state ── */
@@ -503,6 +544,13 @@ export default function TripDashboard() {
           No ongoing trips found. Start a booking from your profile, or preview
           all features in demo mode.
         </p>
+        {awaitingApproval && (
+          <p className="tdb-empty-sub" style={{ color: "#fbbf24", marginTop: "8px" }}>
+            You have a booking waiting for the dealer's approval. It shows up here as soon as it is
+            confirmed — trip tools like Extend Trip only work on confirmed trips. Demo Mode is just a
+            preview: nothing you do in it is saved or sent to anyone.
+          </p>
+        )}
         <div className="tdb-empty-actions">
           <button
             className="btn-primary"
@@ -577,9 +625,9 @@ export default function TripDashboard() {
               </div>
             )}
 
-            <div className={`tdb-status-badge ${booking.status}`}>
+            <div className={`tdb-status-badge ${booking.status || "unknown"}`}>
               <div className="status-glow" />
-              {booking.status.replace(/_/g, " ")}
+              {booking.status ? booking.status.replace(/_/g, " ") : "Unknown"}
             </div>
           </div>
 
@@ -712,12 +760,17 @@ export default function TripDashboard() {
         ────────────────────────────────────── */}
         <aside className="tdb-col-left">
           <div className="tdb-left-inner">
-            <LiveNavigation
-              key={`nav-${booking.pickup}-${booking.dropoff}`}
-              pickupAddress={booking.pickup}
-              dropoffAddress={booking.dropoff}
-              onProgressChange={setTripProgress}
-            />
+            <ErrorBoundary label="Live Navigation">
+              <LiveNavigation
+                key={`nav-${booking.pickup}-${booking.dropoff}`}
+                pickupAddress={dr.tripOriginText || booking.pickup}
+                dropoffAddress={booking.dropoff}
+                routeTarget={dr.routeTarget}
+                originOverride={dr.originOverride}
+                hold={!dr.ready}
+                onProgressChange={setTripProgress}
+              />
+            </ErrorBoundary>
           </div>
         </aside>
 
@@ -726,14 +779,24 @@ export default function TripDashboard() {
             COL MIDDLE 50%: Map
         ────────────────────────────────────── */}
         <main className="tdb-col-mid">
+          {dr.notice && (
+            <div style={{ margin: "0 0 10px", padding: "9px 14px", borderRadius: "10px", background: "rgba(245,158,11,0.1)", border: "1px solid rgba(245,158,11,0.3)", color: "#f59e0b", fontSize: "12px", lineHeight: 1.45 }}>
+              {dr.notice}
+            </div>
+          )}
           <div className="tdb-map-fill">
-            <RouteMap
-              pickup={booking.pickup}
-              dropoff={booking.dropoff}
-              routeTarget={routeTarget}
-              onResetRoute={handleResetRoute}
-              progress={tripProgress}
-            />
+            <ErrorBoundary label="Live Route Map">
+              <RouteMap
+                pickup={booking.pickup}
+                dropoff={booking.dropoff}
+                routeTarget={dr.routeTarget}
+                originOverride={dr.originOverride}
+                hold={!dr.ready}
+                routeToggle={dr.toggle}
+                onResetRoute={handleResetRoute}
+                progress={tripProgress}
+              />
+            </ErrorBoundary>
           </div>
         </main>
 
@@ -776,7 +839,16 @@ export default function TripDashboard() {
 
               {/* Body */}
               <div className="tdb-sec-body">
-                {activeSec.render({ b: booking, close: closeSection, onBookingUpdate: setBooking, onRouteSelect: handleRouteSelect })}
+                <ErrorBoundary label={activeSec.label} resetKey={activeSec.id}>
+                  {activeSec.render({
+                    b: booking,
+                    // booking with the trip START set to the dealer (where the car is collected)
+                    rb: dr.tripOriginText ? { ...booking, pickup: dr.tripOriginText } : booking,
+                    close: closeSection,
+                    onBookingUpdate: setBooking,
+                    onRouteSelect: handleRouteSelect,
+                  })}
+                </ErrorBoundary>
               </div>
 
             </div>
@@ -804,7 +876,7 @@ export default function TripDashboard() {
                     <div className="tdb-car-days">{booking.days}d</div>
                     <div className="tdb-car-total">
                       {booking.currencySymbol}
-                      {booking.total?.toLocaleString("en-IN")}
+                      {(booking.totalDisplayed ?? booking.total)?.toLocaleString("en-IN")}
                     </div>
                   </div>
                 </div>

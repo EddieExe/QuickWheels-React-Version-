@@ -1,6 +1,6 @@
 // DealerDashboard.jsx — Admin-identical UI transformation
 import { useState, useEffect, useRef, useMemo } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useLocation } from "react-router-dom";
 import {
   collection,
   query,
@@ -11,19 +11,20 @@ import {
   doc,
   orderBy,
   onSnapshot,
-  getDocs,
   getDoc,
 } from "firebase/firestore";
 import "../styles/home.css";
 import "../styles/dealer.css";
+import { getPendingAssistanceRequests } from "../utils/assistanceUtils";
 import ColorSpots from "../components/ColorSpots";
 import { db } from "../firebase";
-import jsPDF from "jspdf";
 import { uploadToCloudinary } from "../utils/uploadImage";
 import emailjs from "@emailjs/browser";
 import { useAuth } from "../context/AuthContext";
 import { sendApprovalEmail, sendRejectionEmail } from "../utils/emailService";
-import { createPaymentRecord } from "../utils/paymentLedger";
+
+import DealerDocumentsTab from "../components/dealer/DealerDocumentsTab";
+import CommissionPanel, { useCommissionFeed, CommissionBadge } from "../components/dealer/CommissionPanel";
 import TodaysPickupsCard from "../components/dealer/TodaysPickupsCard";
 import TodaysReturnsCard from "../components/dealer/TodaysReturnsCard";
 import ActiveTripsCard from "../components/dealer/ActiveTripsCard";
@@ -32,15 +33,38 @@ import RevenueWidget from "../components/dealer/RevenueWidget";
 import QuickActionBar from "../components/dealer/QuickActionBar";
 import PickupInspection from "../components/dealer/inspection/PickupInspection";
 import ReturnInspection from "../components/dealer/inspection/ReturnInspection";
+import InspectionReportViewer from "../components/shared/InspectionReportViewer";
+import ReviewsPanel from "../components/shared/ReviewsPanel";
+import PickupVerificationModal from "../components/dealer/verification/PickupVerificationModal";
+import ReturnVerificationModal from "../components/dealer/verification/ReturnVerificationModal";
+import PickupPaymentModal from "../components/dealer/verification/PickupPaymentModal";
+import { transitionBookingStatus, markAsNoShow } from "../utils/bookingStatus";
+import { BOOKING_STATUS } from "../utils/statusTransitions";
+import { isRevenueBooking, bookingRevenueUsd, revenueDate, sumRevenueUsd, countRevenueBookings } from "../utils/revenueUtils";
+import {
+  FLOW_STATUS_MAP,
+  FLOW_FILTER_OPTIONS,
+  TRIP_IN_PROGRESS_STATUSES,
+  getNextActions,
+  getFlowProgress,
+  normalizeBookingStatus,
+  hasOutstandingBalance,
+} from "../utils/bookingFlow";
 import LateReturnMonitor from "../components/dealer/lateReturn/LateReturnMonitor";
 import ExtensionRequestManager from "../components/dealer/lateReturn/ExtensionRequestManager";
 import LateReturnList from "../components/dealer/lateReturn/LateReturnList";
+import { checkLateStatus } from "../utils/lateReturnUtils";
+import { subscribeToDealerNotifications } from "../utils/dealerNotificationService";
+import { useNotificationRing } from "../utils/notificationRing";
+import PaymentReceipts from "../components/shared/PaymentReceipts";
 import PenaltyCalculator from "../components/dealer/lateReturn/PenaltyCalculator";
 import VehicleStatusBoard from "../components/dealer/vehicleStatus/VehicleStatusBoard";
 import AssistanceRequestList from "../components/dealer/assistance/AssistanceRequestList";
 import AssistanceDetailModal from "../components/dealer/assistance/AssistanceDetailModal";
 import ServiceProviderManager from "../components/dealer/assistance/ServiceProviderManager";
 import DealerNotificationCenter from "../components/dealer/notifications/DealerNotificationCenter";
+import { dealerTabFor } from "../utils/notificationLinks";
+import { focusBookingSoon } from "../utils/focusBooking";
 import FleetUtilizationChart from "../components/dealer/analytics/FleetUtilizationChart";
 import RevenueChart from "../components/dealer/analytics/RevenueChart";
 import PerformanceMetrics from "../components/dealer/analytics/PerformanceMetrics";
@@ -48,6 +72,8 @@ import CustomerSatisfaction from "../components/dealer/analytics/CustomerSatisfa
 import CarDetailModal from "../components/dealer/CarDetailModal";
 import NotificationFilters from "../components/dealer/notifications/NotificationFilters";
 import ImageCarousel from "../components/dealer/ImageCarousel";
+import useMoney from "../hooks/useMoney";
+import { downloadBookingReceipt as downloadReceipt } from "../utils/receiptPdf";
 
 // ─── Constants ────────────────────────────────────────────
 const CAR_TYPES = [
@@ -65,12 +91,11 @@ const TRANSMISSION = ["Automatic", "Manual", "CVT", "Semi-Automatic"];
 const FUEL_TYPES = ["Petrol", "Diesel", "Electric", "Hybrid", "CNG", "LPG"];
 
 // ─── Utils ────────────────────────────────────────────────
-const fmtCurrency = (n) =>
-  new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    maximumFractionDigits: 0,
-  }).format(n || 0);
+// (fmtCurrency was removed here — it was hardcoded to USD and never
+// called anywhere. Given this whole conversation has been about fixing
+// exactly that kind of hardcoded-USD display bug, better to remove it
+// than leave an unused trap that shows the wrong currency if someone
+// wires it up later without noticing.)
 const fmtDate = (ts) => {
   if (!ts) return "—";
   const d = ts?.toDate ? ts.toDate() : new Date(ts);
@@ -91,56 +116,13 @@ const timeAgo = (ts) => {
 };
 
 // ─── Receipt Download ─────────────────────────────────
-function downloadReceipt(booking) {
-  const d = new jsPDF();
-  d.setFillColor(4, 0, 255);
-  d.rect(0, 0, 210, 30, "F");
-  d.setTextColor(255, 255, 255);
-  d.setFontSize(20);
-  d.setFont("helvetica", "bold");
-  d.text("QuickWheels", 20, 18);
-  d.setFontSize(10);
-  d.text("Booking Receipt", 150, 18);
-  d.setTextColor(0, 0, 0);
-  d.setFontSize(12);
-  d.setFont("helvetica", "bold");
-  d.text(`Booking ID: ${booking.bookingId}`, 20, 45);
-  d.text(`Date: ${booking.pickupDate || booking.date || "—"}`, 20, 55);
-  d.setDrawColor(4, 0, 255);
-  d.line(20, 62, 190, 62);
-  [
-    ["Vehicle:",    booking.carModel],
-    ["Pickup:",     booking.pickup],
-    ["Drop-off:",   booking.dropoff],
-    ["Duration:",   `${booking.days} days`],
-    ["Customer:",   booking.userName || booking.userEmail || "—"],
-  ].forEach(([label, value], i) => {
-    d.setFont("helvetica", "normal");
-    d.setFontSize(11);
-    d.text(label, 20, 75 + 13 * i);
-    d.setFont("helvetica", "bold");
-    d.text(String(value || "—"), 80, 75 + 13 * i);
-  });
-  d.setDrawColor(200, 200, 200);
-  d.line(20, 145, 190, 145);
-  d.setFont("helvetica", "bold");
-  d.setFontSize(13);
-  d.text("Total Amount:", 20, 160);
-  d.setTextColor(4, 0, 255);
-  d.text(
-    `${booking.currencySymbol || "$"}${booking.total?.toLocaleString() || "0"} ${booking.currency || "USD"}`,
-    80, 160
-  );
-  d.setTextColor(150, 150, 150);
-  d.setFontSize(9);
-  d.setFont("helvetica", "normal");
-  d.text("Thank you for choosing QuickWheels!", 20, 270);
-  d.text("For support: quickwheels.support@gmail.com", 20, 278);
-  d.save(`QuickWheels-Receipt-${booking.bookingId}.pdf`);
-}
+// (receipt PDF now comes from src/utils/receiptPdf.js)
 
 // ─── Status Map ───────────────────────────────────────────
 const STATUS_MAP = {
+  // New pickup/return stages (and any future ones) come from bookingFlow.js;
+  // the dashboard's own entries below still win where they define a look.
+  ...FLOW_STATUS_MAP,
   confirmed: {
     label: "Confirmed",
     color: "#22c55e",
@@ -191,7 +173,11 @@ const STATUS_MAP = {
     glow: "rgba(245,158,11,0.15)",
   },
   active: {
-    label: "Active",
+    // FIX: dealer side showed "Active" while the customer's Profile.jsx
+    // (which maps "active" onto its "ongoing_trip" entry) shows "Ongoing
+    // Trip" for the exact same status — same booking, two different
+    // labels depending who's looking at it. Relabeled to match.
+    label: "Ongoing Trip",
     color: "#a855f7",
     bg: "rgba(168,85,247,0.08)",
     border: "rgba(168,85,247,0.25)",
@@ -219,14 +205,14 @@ const STATUS_MAP = {
     glow: "rgba(239,68,68,0.15)",
   },
   upcoming_trip: {
-    label: "Upcoming Trip",
+    label: "Upcoming",
     color: "#3b82f6",
     bg: "rgba(59,130,246,0.08)",
     border: "rgba(59,130,246,0.25)",
     glow: "rgba(59,130,246,0.15)",
   },
   pickup_awaited: {
-    label: "Pickup Awaited",
+    label: "Waiting for Pickup",
     color: "#f59e0b",
     bg: "rgba(245,158,11,0.08)",
     border: "rgba(245,158,11,0.25)",
@@ -240,7 +226,7 @@ const STATUS_MAP = {
     glow: "rgba(16,185,129,0.15)",
   },
   return_pending: {
-    label: "Return Pending",
+    label: "Return Due",
     color: "#f59e0b",
     bg: "rgba(245,158,11,0.08)",
     border: "rgba(245,158,11,0.25)",
@@ -262,7 +248,8 @@ function getEffectiveStatus(b) {
     if (b.cancelledBy === "admin") return "cancelled_admin";
     if (b.cancelledBy === "user") return "cancelled_user";
   }
-  return b.status;
+  // Legacy "active" is resolved to the real stage from the booking's flags.
+  return normalizeBookingStatus(b);
 }
 
 const TERMINAL_RED = new Set([
@@ -365,17 +352,6 @@ const btnSecondary = {
   cursor: "pointer",
   fontFamily: "Quicksand,sans-serif",
   fontSize: "13px",
-};
-const btnDanger = {
-  background: "rgba(239,68,68,.1)",
-  border: "1px solid rgba(239,68,68,.3)",
-  borderRadius: "8px",
-  color: "#ef4444",
-  padding: "8px 16px",
-  fontWeight: "700",
-  cursor: "pointer",
-  fontFamily: "Quicksand,sans-serif",
-  fontSize: "12px",
 };
 
 // ─── Progress Bar ─────────────────────────────────────────
@@ -647,9 +623,7 @@ function SectionHeader({
   title,
   sub,
   badge,
-  badgeColor = "#a855f7",
   icon,
-  iconBg = "linear-gradient(135deg,#0400ff,#a855f7)",
   titleClassName = "qw_shine_heading",
   className = "",
   titleStyle = {},
@@ -912,13 +886,19 @@ function BookingCard({
   onStartPickupVerification,
   onStartReturnVerification,
 }) {
+  const { moneyFrom } = useMoney();
   const [noteExpanded, setNoteExpanded] = useState(false);
   const [modal, setModal] = useState(null);
   const [actLoad, setActLoad] = useState(false);
   const [showPickupInspection, setShowPickupInspection] = useState(false);
   const [showReturnInspection, setShowReturnInspection] = useState(false);
   const [pickupInspectionData, setPickupInspectionData] = useState(null);
-  const [activeFleetCard, setActiveFleetCard] = useState(null);
+  const [showReport, setShowReport] = useState(false);
+  const [showPayment, setShowPayment] = useState(false);
+  const [flowBusy, setFlowBusy] = useState(false);
+  const hasReportData = !!(booking.pickupInspected || booking.returnInspected);
+  const flowActions = getNextActions(booking);
+  const flowProgress = getFlowProgress(booking);
 
   const effKey = getEffectiveStatus(booking);
   const sc = STATUS_MAP[effKey] || STATUS_MAP.confirmed;
@@ -989,6 +969,67 @@ function BookingCard({
     return null;
   };
 
+  // One switch for every workflow button. Keys come from NEXT_ACTIONS in
+  // bookingFlow.js; adding a new step = one new case here.
+  async function runFlowAction(key) {
+    const advance = async (to, reason) => {
+      setFlowBusy(true);
+      try {
+        const res = await transitionBookingStatus(booking.id, to, { confirmedBy: "dealer", reason });
+        if (!res.success) alert(res.error || "Could not update booking status");
+      } finally {
+        setFlowBusy(false);
+      }
+    };
+    switch (key) {
+      case "mark_picked_up":
+        if (window.confirm("Confirm the customer has arrived and collected the car? Pickup inspection comes next."))
+          await advance(BOOKING_STATUS.PICKED_UP, "Customer arrived for pickup");
+        break;
+      case "mark_no_show":
+        if (window.confirm("Mark this booking as a no-show? A no-show penalty will apply.")) {
+          setFlowBusy(true);
+          try {
+            const res = await markAsNoShow(booking.id, "dealer");
+            if (!res.success) alert(res.error || "Could not mark no-show");
+          } finally {
+            setFlowBusy(false);
+          }
+        }
+        break;
+      case "start_pickup_inspection":
+        setShowPickupInspection(true);
+        break;
+      case "verify_pickup": {
+        const d = await fetchPickupInspection();
+        if (d) onStartPickupVerification(booking, d);
+        break;
+      }
+      case "confirm_payment":
+        setShowPayment(true);
+        break;
+      case "mark_driver_arrived":
+        if (window.confirm("Confirm the customer has returned to the dealership with the car?"))
+          await advance(BOOKING_STATUS.DRIVER_ARRIVED, "Driver arrived back with the car");
+        break;
+      case "start_return_inspection":
+        await fetchPickupInspection();
+        setShowReturnInspection(true);
+        break;
+      case "review_charges":
+      case "settle_and_close":
+        try {
+          const s = await getDoc(doc(db, "bookings", booking.id, "inspections", "return"));
+          if (s.exists()) onStartReturnVerification(booking, s.data());
+        } catch (e) {
+          console.error("Failed to fetch return inspection data:", e);
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
   async function handleAction(type, { subject, reason }) {
     const cfg = ACTIONS[type];
     setActLoad(true);
@@ -1003,6 +1044,7 @@ function BookingCard({
   return (
     <>
       <div
+        id={`bk-${booking.id}`}
         style={{
           background: "rgba(255,255,255,0.025)",
           border: "1px solid rgba(255,255,255,0.07)",
@@ -1091,7 +1133,7 @@ function BookingCard({
                 lineHeight: 1,
               }}
             >
-              ${booking.total?.toLocaleString()}
+              {moneyFrom(booking.finalAmount ?? booking.totalDisplayed ?? booking.total, booking)}
             </p>
             <p
               style={{
@@ -1102,10 +1144,79 @@ function BookingCard({
                 letterSpacing: ".05em",
               }}
             >
-              TOTAL
+              {booking.extraCharges?.total > 0 ? "FINAL TOTAL" : "TOTAL"}
             </p>
           </div>
         </div>
+        {/* Online payment (Razorpay) -- written by the server only, after it has verified
+            the payment with Razorpay. At pickup the dealer then collects only the deposit. */}
+        {booking.onlineDeposit?.status === "paid" && (() => {
+          const rf = booking.onlineDeposit.refund;
+          const refunded = rf && rf.status === "initiated";
+          const failed = rf && rf.status === "failed";
+          const color = refunded ? "#3b82f6" : failed ? "#ef4444" : "#22c55e";
+          const rgb = refunded ? "59,130,246" : failed ? "239,68,68" : "34,197,94";
+          let label = `✓ Deposit paid online · ${moneyFrom(booking.onlineDeposit.paidAmount, booking)}`;
+          if (refunded) label = `↺ Deposit refunded · ${moneyFrom(rf.amount, booking)}`;
+          else if (rf && rf.status === "processing") label = "↺ Deposit refund in progress";
+          else if (failed) label = "⚠ Deposit refund failed - needs follow-up";
+          else if (rf && rf.status === "none") label = "✓ Deposit paid online · fully used for charges";
+          return (
+            <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", padding: "7px 12px", margin: "0 8px 12px 0", borderRadius: "10px", background: `rgba(${rgb},0.08)`, border: `1px solid rgba(${rgb},0.28)`, color, fontSize: "11px", fontWeight: "800" }}>
+              <span>{label}</span>
+            </div>
+          );
+        })()}
+        <PaymentReceipts bookingId={booking.id} role="dealer" dealerId={booking.dealerId} />
+        {booking.onlinePayment?.status === "paid" && (() => {
+          const rf = booking.onlinePayment.refund;
+          const refunded = rf && rf.status === "initiated";
+          const failed = rf && rf.status === "failed";
+          const color = refunded ? "#3b82f6" : failed ? "#ef4444" : "#22c55e";
+          const rgb = refunded ? "59,130,246" : failed ? "239,68,68" : "34,197,94";
+          let label = `✓ Rental paid online · ${moneyFrom(booking.onlinePayment.paidAmount, booking)}`;
+          if (refunded) label = `↺ Refunded · ${moneyFrom(rf.amount, booking)} (${Math.round((rf.rate || 0) * 100)}%)`;
+          else if (rf && rf.status === "processing") label = "↺ Refund in progress";
+          else if (failed) label = "⚠ Refund failed - needs follow-up";
+          else if (rf && rf.status === "none") label = "✓ Paid online · no refund (cancelled too late)";
+          return (
+            <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap", padding: "7px 12px", marginBottom: "12px", borderRadius: "10px", background: `rgba(${rgb},0.08)`, border: `1px solid rgba(${rgb},0.28)`, color, fontSize: "11px", fontWeight: "800" }}>
+              <span>{label}</span>
+              {booking.onlinePayment.paymentId && (
+                <span style={{ color: "rgba(255,255,255,0.35)", fontWeight: "600" }}>ref …{String(booking.onlinePayment.paymentId).slice(-6)}</span>
+              )}
+            </div>
+          );
+        })()}
+        <CommissionBadge bookingId={booking.id} />
+        {/* Extra charges from return inspection — visible to the dealer
+            the same way as customer/admin views. Written by
+            ReturnVerificationModal.jsx's handleReleaseDeposit. */}
+        {booking.extraCharges?.total > 0 && (
+          <div style={{ padding: "10px 14px", marginBottom: "12px", borderRadius: "10px", background: "rgba(245,158,11,0.06)", border: "1px solid rgba(245,158,11,0.2)" }}>
+            <p style={{ margin: "0 0 6px", fontWeight: "800", fontSize: "10px", letterSpacing: "0.06em", color: "#f59e0b", textTransform: "uppercase" }}>
+              ⚠️ Extra Charges Applied — {moneyFrom(booking.extraCharges.total, booking)}
+            </p>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "5px", marginBottom: hasOutstandingBalance(booking) ? "6px" : 0 }}>
+              {[
+                ["Extra Mileage", booking.extraCharges.mileage],
+                ["Fuel Refill", booking.extraCharges.fuel],
+                ["Damage", booking.extraCharges.damages],
+                ["Cleaning", booking.extraCharges.cleaning],
+                ["Late Return", booking.extraCharges.lateReturn], ["Extension", booking.extraCharges.extension],
+              ].filter(([, amt]) => amt > 0).map(([label, amt]) => (
+                <span key={label} style={{ padding: "2px 9px", borderRadius: "20px", fontSize: "10px", fontWeight: "600", color: "#f59e0b", background: "rgba(245,158,11,0.1)", border: "1px solid rgba(245,158,11,0.2)" }}>
+                  {label}: {moneyFrom(amt, booking, { decimals: 2, fixed: true })}
+                </span>
+              ))}
+            </div>
+            {hasOutstandingBalance(booking) && (
+              <p style={{ margin: 0, fontSize: "11px", color: "#ef4444", fontWeight: "700" }}>
+                Balance still owed: {moneyFrom(booking.remainingBalanceDue, booking)} (exceeded security deposit)
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Row 2 */}
 <div
@@ -1394,27 +1505,9 @@ function BookingCard({
               flexWrap: "wrap",
             }}
           >
-            {isConfirmed && (
-              <button
-                onClick={() =>
-                  handleAction("complete", { subject: "", reason: "" })
-                }
-                disabled={actLoad}
-                style={{
-                  padding: "7px 16px",
-                  borderRadius: "8px",
-                  background: "rgba(147,51,234,.1)",
-                  border: "1px solid rgba(147,51,234,.35)",
-                  color: "#9333ea",
-                  cursor: actLoad ? "not-allowed" : "pointer",
-                  fontSize: "11px",
-                  fontWeight: "700",
-                  opacity: actLoad ? 0.6 : 1,
-                }}
-              >
-                {actLoad ? "⏳" : "🏁 Complete"}
-              </button>
-            )}
+            {/* The old one-click "🏁 Complete" was removed: it let a confirmed
+                booking jump straight to Completed, skipping pickup, payment and
+                return. Closing now only happens at the end of the workflow. */}
             {isHold && (
               <button
                 onClick={() =>
@@ -1536,116 +1629,159 @@ function BookingCard({
         )}
 
         {/* Inspection buttons */}
-        {(booking.status === "confirmed" || booking.status === "active") && (
+        {/* ── Sequential workflow buttons ──────────────────────────────────
+            Driven entirely by bookingFlow.js: each stage exposes ONLY its next
+            step, so nothing later is reachable until the current step is done
+            (Car Picked Up → Pickup Inspection → Verify & Handover → Payment
+            Received → Ongoing → Driver Arrived → Return Inspection → Extra
+            Charges → Close). Legacy "active" bookings are mapped onto the right
+            stage by normalizeBookingStatus(), so old data behaves the same. */}
+        {booking.needsAttention && booking.needsAttention.status === booking.status && (
           <div
             style={{
               marginTop: "12px",
-              display: "flex",
-              gap: "8px",
-              flexWrap: "wrap",
+              padding: "9px 12px",
+              borderRadius: "10px",
+              background: "rgba(239,68,68,.1)",
+              border: "1px solid rgba(239,68,68,.4)",
+              color: "#fca5a5",
+              fontSize: "11px",
+              fontWeight: "700",
+            }}
+          >
+            {"\u26A0"} Needs attention: {booking.needsAttention.reason}. Finish the next step, or cancel this booking.
+          </div>
+        )}
+
+        {flowActions.length > 0 && (
+          <div
+            style={{
+              marginTop: "12px",
               borderTop: "1px solid rgba(255,255,255,.05)",
               paddingTop: "12px",
             }}
           >
-            {!booking.pickupInspected && booking.status === "confirmed" && (
-              <button
-                onClick={() => setShowPickupInspection(true)}
-                style={{
-                  padding: "6px 12px",
-                  borderRadius: "8px",
-                  background: "rgba(14,165,233,.1)",
-                  border: "1px solid rgba(14,165,233,.3)",
-                  color: "#a855f7",
-                  cursor: "pointer",
-                  fontSize: "11px",
-                  fontWeight: "600",
-                }}
-              >
-                📸 Start Pickup Inspection
-              </button>
+            {flowProgress && (
+              <div style={{ display: "flex", gap: "4px", marginBottom: "10px" }} title={sc.label}>
+                {flowProgress.steps.map((st) => (
+                  <div
+                    key={st.status}
+                    title={st.label}
+                    style={{
+                      flex: 1,
+                      height: "4px",
+                      borderRadius: "2px",
+                      background: st.done
+                        ? "#22c55e"
+                        : st.current
+                          ? "#a855f7"
+                          : "rgba(255,255,255,.1)",
+                    }}
+                  />
+                ))}
+              </div>
             )}
-            {booking.pickupInspected &&
-              !booking.returnInspected &&
-              booking.status === "active" && (
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+              {flowActions.map((act) => (
                 <button
-                  onClick={() => {
-                    fetchPickupInspection();
-                    setShowReturnInspection(true);
-                  }}
+                  key={act.key}
+                  disabled={flowBusy}
+                  onClick={() => runFlowAction(act.key)}
                   style={{
                     padding: "6px 12px",
                     borderRadius: "8px",
-                    background: "rgba(34,197,94,.1)",
-                    border: "1px solid rgba(34,197,94,.3)",
-                    color: "#22c55e",
-                    cursor: "pointer",
-                    fontSize: "11px",
-                    fontWeight: "600",
-                  }}
-                >
-                  🔄 Start Return Inspection
-                </button>
-              )}
-            {booking.pickupInspected &&
-              !booking.pickupVerified &&
-              booking.status === "active" && (
-                <button
-                  onClick={() => {
-                    fetchPickupInspection().then((d) => {
-                      if (d) onStartPickupVerification(booking, d);
-                    });
-                  }}
-                  style={{
-                    padding: "6px 12px",
-                    borderRadius: "8px",
-                    background: "rgba(14,165,233,.15)",
-                    border: "1px solid rgba(14,165,233,.4)",
-                    color: "#a855f7",
-                    cursor: "pointer",
+                    background:
+                      act.tone === "danger" ? "rgba(239,68,68,.1)" : "rgba(14,165,233,.12)",
+                    border:
+                      act.tone === "danger"
+                        ? "1px solid rgba(239,68,68,.35)"
+                        : "1px solid rgba(14,165,233,.35)",
+                    color: act.tone === "danger" ? "#ef4444" : "#a855f7",
+                    cursor: flowBusy ? "not-allowed" : "pointer",
+                    opacity: flowBusy ? 0.6 : 1,
                     fontSize: "11px",
                     fontWeight: "700",
                   }}
                 >
-                  ✅ Complete Pickup Verification
+                  {flowBusy ? "⏳" : act.icon} {act.label}
                 </button>
-              )}
-            {booking.returnInspected &&
-              !booking.returnVerified &&
-              booking.status === "active" && (
+              ))}
+              {/* Cancel was missing from every step after "confirmed". Allowed until the
+                  trip starts (the car is not out on the road yet). The customer gets a
+                  FULL refund of rental and deposit and is told why. */}
+              {["upcoming_trip", "pickup_awaited", "picked_up", "pickup_inspected", "pickup_verified"].includes(booking.status) && (
                 <button
-                  onClick={async () => {
-                    const d = await (async () => {
-                      try {
-                        const s = await getDoc(
-                          doc(
-                            db,
-                            "bookings",
-                            booking.id,
-                            "inspections",
-                            "return",
-                          ),
-                        );
-                        return s.exists() ? s.data() : null;
-                      } catch (e) {
-                        return null;
-                      }
-                    })();
-                    if (d) onStartReturnVerification(booking, d);
-                  }}
+                  disabled={flowBusy}
+                  onClick={() => setModal("cancel")}
+                  title="Customer gets a full refund. If you already collected cash, give it back."
                   style={{
                     padding: "6px 12px",
                     borderRadius: "8px",
-                    background: "rgba(34,197,94,.15)",
-                    border: "1px solid rgba(34,197,94,.4)",
-                    color: "#22c55e",
-                    cursor: "pointer",
+                    background: "rgba(239,68,68,.08)",
+                    border: "1px solid rgba(239,68,68,.32)",
+                    color: "#ef4444",
+                    cursor: flowBusy ? "not-allowed" : "pointer",
                     fontSize: "11px",
                     fontWeight: "700",
+                    marginLeft: "auto",
                   }}
                 >
-                  🔄 Complete Return & Close Booking
+                  {"\uD83D\uDEAB"} Cancel booking
                 </button>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* Live GPS tracking — dealer-only placeholder (customers never see
+            this). Inert until real tracking exists; shown while the customer
+            has the car out / is just back. */}
+        {[
+          BOOKING_STATUS.ONGOING_TRIP,
+          BOOKING_STATUS.RETURN_PENDING,
+          BOOKING_STATUS.DRIVER_ARRIVED,
+        ].includes(normalizeBookingStatus(booking)) && (
+          <div style={{ marginTop: "10px" }}>
+            <button
+              disabled
+              title="Live GPS tracking is coming soon"
+              style={{
+                padding: "6px 12px",
+                borderRadius: "8px",
+                background: "rgba(255,255,255,.03)",
+                border: "1px dashed rgba(255,255,255,.15)",
+                color: "rgba(255,255,255,.35)",
+                cursor: "not-allowed",
+                fontSize: "11px",
+                fontWeight: "700",
+              }}
+            >
+              📍 Live Tracking · Coming Soon
+            </button>
+          </div>
+        )}
+
+        {/* View Report — independent of booking.status so it stays
+            available after the trip is completed, not just while it's
+            in progress. Gated only on whether any inspection data exists
+            at all. */}
+        {hasReportData && (
+          <div style={{ marginTop: "10px" }}>
+            <button
+              onClick={() => setShowReport(true)}
+              style={{
+                padding: "6px 12px",
+                borderRadius: "8px",
+                background: "rgba(255,255,255,.05)",
+                border: "1px solid rgba(255,255,255,.15)",
+                color: "#fff",
+                cursor: "pointer",
+                fontSize: "11px",
+                fontWeight: "600",
+              }}
+            >
+              📋 View Report
+            </button>
           </div>
         )}
       </div>
@@ -1676,6 +1812,20 @@ function BookingCard({
           pickupInspection={pickupInspectionData}
           onComplete={() => setShowReturnInspection(false)}
           onCancel={() => setShowReturnInspection(false)}
+        />
+      )}
+      {showPayment && (
+        <PickupPaymentModal
+          booking={booking}
+          onComplete={() => setShowPayment(false)}
+          onCancel={() => setShowPayment(false)}
+        />
+      )}
+      {showReport && (
+        <InspectionReportViewer
+          booking={booking}
+          viewerRole="dealer"
+          onClose={() => setShowReport(false)}
         />
       )}
     </>
@@ -1873,7 +2023,19 @@ function ActionModal({
 
 // ─── Car Modal ────────────────────────────────────────────
 function CarModal({ dealerId, dealerCity, car, onClose, onSaved }) {
+  const { currency, rate, symbol } = useMoney();
   const isEdit = !!car;
+  // Prices are typed and shown in the dealer's OWN currency. The app stores a
+  // canonical USD figure (car.price) because everything customer-side converts
+  // from USD, plus the exact amount typed (priceLocal + priceCurrency) so
+  // nothing is lost to rounding and a future customer-side change can show the
+  // dealer's price unchanged.
+  const toInputPrice = (c) => {
+    if (!c?.price) return "";
+    if (c.priceLocal && c.priceCurrency === currency) return c.priceLocal;
+    const v = c.price * rate;
+    return rate >= 10 ? Math.round(v) : Number(v.toFixed(2));
+  };
   const [form, setForm] = useState({
     model: car?.model || "",
     type: car?.type || "Sedan",
@@ -1882,7 +2044,7 @@ function CarModal({ dealerId, dealerCity, car, onClose, onSaved }) {
     transmission: car?.transmission || "Automatic",
     fuel: car?.fuel || "Petrol",
     range: car?.range || "500 km/tank",
-    price: car?.price || "",
+    price: toInputPrice(car),
     description: car?.description || "",
     isAvailable: car?.isAvailable ?? true,
     location: car?.location || dealerCity || "",
@@ -1934,8 +2096,8 @@ function CarModal({ dealerId, dealerCity, car, onClose, onSaved }) {
       setError("Car model is required");
       return;
     }
-    if (!form.price || Number(form.price) < 1) {
-      setError("Valid price is required");
+    if (!form.price || !(Number(form.price) / rate >= 1)) {
+      setError(`Enter a valid daily price (at least about ${symbol}${Math.ceil(rate)}).`);
       return;
     }
     if (imagePreviews.length === 0) {
@@ -1968,7 +2130,9 @@ function CarModal({ dealerId, dealerCity, car, onClose, onSaved }) {
 
       const carData = {
         ...form,
-        price: Number(form.price),
+        price: Math.round((Number(form.price) / rate) * 10000) / 10000, // canonical USD
+        priceLocal: Number(form.price), // exactly what the dealer typed
+        priceCurrency: currency,
         seats: Number(form.seats),
         image: allImageUrls[0] || "",
         imageStorePath: allImagePaths[0] || "",
@@ -1992,14 +2156,6 @@ function CarModal({ dealerId, dealerCity, car, onClose, onSaved }) {
       setUploadPct(0);
     }
   }
-
-  const smallInput = {
-    ...inputStyle,
-    padding: "9px 14px",
-    paddingLeft: "14px",
-    fontSize: "13px",
-    borderRadius: "12px",
-  };
 
   const hasMultipleImages = imagePreviews.length > 1;
   const imagePreview = imagePreviews[activeImageIndex] ?? null;
@@ -2882,7 +3038,7 @@ function CarModal({ dealerId, dealerCity, car, onClose, onSaved }) {
             <div className="carmodal-field-grid">
               {[
                 { label: "Category", name: "type", type: "select", opts: CAR_TYPES },
-                { label: "Price (USD/day)*", name: "price", type: "number", placeholder: "45", min: 1 },
+                { label: `Price (${currency}/day)*`, name: "price", type: "number", placeholder: String(rate >= 10 ? Math.round(45 * rate) : 45), min: 1 },
                 { label: "Seats", name: "seats", type: "number", placeholder: "5", min: 2, max: 15 },
                 { label: "Luggage", name: "bags", placeholder: "2 large bags" },
                 { label: "Transmission", name: "transmission", type: "select", opts: TRANSMISSION },
@@ -2929,6 +3085,12 @@ function CarModal({ dealerId, dealerCity, car, onClose, onSaved }) {
                       max={f.max}
                       style={f.name === "bags" || f.name === "range" || f.name === "location" ? { fontSize: "13px" } : {}}
                     />
+                  )}
+                  {/* Typed in the dealer's currency; the platform also keeps a USD equivalent. */}
+                  {f.name === "price" && currency !== "USD" && Number(form.price) > 0 && (
+                    <span style={{ fontSize: "11px", color: "rgba(255,255,255,0.4)" }}>
+                      Also saved as ≈ {(Number(form.price) / rate).toFixed(2)} USD at today's rate
+                    </span>
                   )}
                 </div>
               ))}
@@ -3571,7 +3733,12 @@ async function sendBookingEmail({
         extra_label: "📅 Return Date",
         extra_value: bookingData.dropoffDate || "—",
         amount_label: "Total",
-        total: bookingData.total,
+        // FIX: was bookingData.total (raw USD) with NO currency/
+        // currency_symbol params sent at all — after the EmailJS template
+        // edit those placeholders would render blank, on top of showing
+        // the wrong (unconverted) number. Now uses totalDisplayed
+        // (converted at booking time) and includes the currency fields.
+        total: (bookingData.totalDisplayed ?? bookingData.total ?? 0).toFixed(2),
         addons_display: "none",
         addons: "",
         days: "",
@@ -3581,6 +3748,8 @@ async function sendBookingEmail({
           ? "No charges have been made."
           : "We'll be in touch shortly.",
         booking_id: bookingData.bookingId,
+        currency: bookingData.currency || "USD",
+        currency_symbol: bookingData.currencySymbol || "$",
       },
       PUBLIC_KEY,
     );
@@ -3607,7 +3776,8 @@ function FancyButtonFx() {
 // MAIN DEALER DASHBOARD
 // ═══════════════════════════════════════════════════════════
 export default function DealerDashboard() {
-  const { user, dealerData, logout, refreshDealerData } = useAuth();
+  const { money } = useMoney();
+  const { dealerData, logout, refreshDealerData } = useAuth();
   const navigate = useNavigate();
 
   // ── State ──────────────────────────────────────────────
@@ -3617,6 +3787,7 @@ export default function DealerDashboard() {
   const [mobileSidebar, setMobileSidebar] = useState(false);
   const [cars, setCars] = useState([]);
   const [bookings, setBookings] = useState([]);
+  const [dealerReviews, setDealerReviews] = useState([]);
   const [customerPhotoMap, setCustomerPhotoMap] = useState({});
   const [carsLoading, setCarsLoading] = useState(true);
   const [showCarModal, setShowCarModal] = useState(false);
@@ -3632,7 +3803,12 @@ export default function DealerDashboard() {
   const [carFilterTransmission, setCarFilterTransmission] = useState("All");
   const [carFilterFuel, setCarFilterFuel] = useState("All");
   const [deletingCarId, setDeletingCarId] = useState(null);
-  const [actionLoading, setActionLoading] = useState(null);
+  // FIX: removed — BookingCard already tracks its own local `actLoad`
+  // state per-card (disables buttons, shows "Processing…") for exactly
+  // this purpose. This outer, booking-id-keyed duplicate was set/cleared
+  // in handleBookingAction but never actually read by anything, since
+  // BookingCard doesn't consume a prop from the parent for this — it's
+  // self-contained. Confirmed after seeing BookingCard's actual source.
   const [toast, setToast] = useState({ msg: "", type: "" });
   const [dealerLogo, setDealerLogo] = useState(dealerData?.logo || null);
   const [isStatsVisible, setIsStatsVisible] = useState(true);
@@ -3658,10 +3834,17 @@ export default function DealerDashboard() {
   // Operations
   const [lateBookingsCount, setLateBookingsCount] = useState(0);
   const [pendingRequestsCount, setPendingRequestsCount] = useState(0);
-  const [emergencyTab, setEmergencyTab] = useState("breakdown");
-  const [selectedView2, setSelectedView2] = useState("all");
+  // FIX: emergencyTab/selectedView2 removed — both were declared but never
+  // referenced anywhere else (selectedView2 looks like an accidental
+  // duplicate of the `selectedView` state already used a few lines above
+  // for the same kind of tab switching).
 
-  // Verification modals
+  // Verification modals — PickupVerificationModal/ReturnVerificationModal
+  // (identity check, handover signatures, extra-charges summary, invoice,
+  // deposit release) received from the user and wired in below. State was
+  // already being populated correctly by handleStartPickupVerification/
+  // handleStartReturnVerification — the only thing missing was importing
+  // the components and actually rendering them.
   const [showPickupVerification, setShowPickupVerification] = useState(false);
   const [showReturnVerification, setShowReturnVerification] = useState(false);
   const [selectedBookingForVerification, setSelectedBookingForVerification] =
@@ -3673,9 +3856,34 @@ export default function DealerDashboard() {
 
   const toastTimer = useRef(null);
   const dealerId = dealerData?.id;
+  useCommissionFeed(dealerId); // keeps this dealer's commission entries live (booking-card tags + Commission tab)
+
+  // FIX: pendingAssistanceCount was declared and read by the badge/stat
+  // displays but nothing ever called its setter, so it was permanently
+  // stuck at 0. Reuses the exact same getPendingAssistanceRequests(dealerId)
+  // helper AssistanceRequestList.jsx calls, plus the same
+  // status === "pending" filter it applies for its own "Pending" tab count
+  // (the raw result includes other statuses too, e.g. assigned) — so this
+  // can't drift out of sync with how that component defines "pending".
+  useEffect(() => {
+    if (!dealerId) return;
+    let cancelled = false;
+    getPendingAssistanceRequests(dealerId)
+      .then((all) => {
+        if (!cancelled) {
+          setPendingAssistanceCount(all.filter((r) => r.status === "pending").length);
+        }
+      })
+      .catch(console.error);
+    return () => {
+      cancelled = true;
+    };
+  }, [dealerId]);
 
   // Notification filters state
   const [notifications, setNotifications] = useState([]);
+  // null until the first list arrives (so the ring stays silent for old notices)
+  const [liveNotifs, setLiveNotifs] = useState(null);
   const [notifSearchTerm, setNotifSearchTerm] = useState("");
   const [notifPriorityFilter, setNotifPriorityFilter] = useState(null);
   const [notifTypeFilter, setNotifTypeFilter] = useState(null);
@@ -3703,6 +3911,19 @@ export default function DealerDashboard() {
     await new Promise((r) => setTimeout(r, 250));
     setTabLoading(false);
   }
+
+  // A link such as /dealer?tab=documents (from a push alert) opens that tab, also when the dashboard is already open.
+  const dealerLocation = useLocation();
+  useEffect(() => {
+    const params = new URLSearchParams(dealerLocation.search);
+    const tab = params.get("tab");
+    if (tab && ["overview", "fleet", "bookings", "vehicleStatus", "lateReturns", "extensionRequests", "assistance", "notifications", "reviews", "commission", "documents", "settings", "users", "userBookings", "analytics"].includes(tab)) {
+      switchTab(tab);
+      if (tab === "bookings" && params.get("booking")) return focusBookingSoon(params.get("booking")); // scroll to that booking
+    }
+    return undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dealerLocation.search]);
 
   // ── Firestore listeners ────────────────────────────────
   useEffect(() => {
@@ -3734,9 +3955,35 @@ export default function DealerDashboard() {
     );
   }, [dealerId]);
 
+  // Reviews customers left for THIS dealer (Firestore "reviews", live).
+  useEffect(() => {
+    if (!dealerId) return;
+    return onSnapshot(
+      query(collection(db, "reviews"), where("dealerId", "==", dealerId)),
+      (snap) => setDealerReviews(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
+      (err) => console.error("reviews listener:", err),
+    );
+  }, [dealerId]);
+
   useEffect(() => {
   setUnreadNotificationCount(notifications.filter(n => !n.read).length);
 }, [notifications]);
+
+  // Listen for dealer notifications for as long as the dashboard is open -- not only
+  // while the Notifications tab is showing -- so the bell count updates live.
+  useEffect(() => {
+    if (!dealerId) return;
+    return subscribeToDealerNotifications(
+      dealerId,
+      (list) => {
+        setNotifications(list);
+        setLiveNotifs(list);
+      },
+      100,
+    );
+  }, [dealerId]);
+
+  useNotificationRing(liveNotifs);
 
   useEffect(() => {
     if (!dealerId) return;
@@ -3744,15 +3991,20 @@ export default function DealerDashboard() {
       query(
         collection(db, "bookings"),
         where("dealerId", "==", dealerId),
-        where("status", "==", "active"),
+        where("status", "in", TRIP_IN_PROGRESS_STATUSES),
       ),
       (snap) => {
+        // Same rule as the Late Returns screen (checkLateStatus): still out with the
+        // customer, return not confirmed, and past the return time (a date-only
+        // return date means the end of that day, India time).
         const now = new Date();
         let late = 0;
         snap.docs.forEach((d) => {
           const data = d.data();
-          const dropoff = data.dropoffDate || data.returnDate;
-          if (dropoff && new Date(dropoff) < now) late++;
+          const stage = normalizeBookingStatus(data);
+          if (stage !== BOOKING_STATUS.ONGOING_TRIP && stage !== BOOKING_STATUS.RETURN_PENDING) return;
+          if (data.dropoffConfirmed) return;
+          if (checkLateStatus(data, now).isLate) late++;
         });
         setLateBookingsCount(late);
       },
@@ -3854,32 +4106,86 @@ export default function DealerDashboard() {
     newStatus,
     reason = "",
     subject = "",
-    actionType = "",
   ) {
-    setActionLoading(booking.id);
     try {
       const isCancelled = newStatus === "cancelled",
         isRejected = newStatus === "rejected",
         isConfirmed = newStatus === "confirmed";
+
+      // FIX: this handler previously confirmed a booking unconditionally —
+      // it never checked whether the car was still actually available. A
+      // car marked under_maintenance/cleaning/unavailable (or otherwise
+      // isAvailable: false) AFTER the booking request came in but BEFORE
+      // the dealer approved it could still get approved, and the customer
+      // would get a confirmation email for a car they can't actually pick
+      // up. Same isAvailable check bookingCreationService.js's transaction
+      // uses at creation time, applied here at approval time too.
+      if (isConfirmed && booking.dealerId && booking.carId) {
+        const carSnap = await getDoc(
+          doc(db, "dealers", booking.dealerId, "cars", booking.carId),
+        );
+        if (!carSnap.exists()) {
+          notify("Cannot confirm — this vehicle no longer exists.", "error");
+          return;
+        }
+        if (carSnap.data().isAvailable === false) {
+          notify(
+            "Cannot confirm — this vehicle is currently marked unavailable (maintenance/cleaning/etc). Reject or hold this booking instead, or restore the car's availability first.",
+            "error",
+          );
+          return;
+        }
+      }
+
       await updateDoc(doc(db, "bookings", booking.id), {
         status: newStatus,
         [`${newStatus}At`]: new Date(),
         lastActionBy: "dealer",
+        statusUpdatedBy: "dealer", // so the customer is told "cancelled by the dealer"
         updatedByDealer: true,
         dealerActionReason: reason || "",
         dealerActionSubject: subject || "",
         ...(isCancelled ? { cancelledBy: "dealer" } : {}),
       });
-      if (isConfirmed) {
-        // Ledger entry (payments + commissions docs) — without this the
-        // dealer never gets a payout for this booking and it's missing
-        // from platform revenue reporting.
-        createPaymentRecord({ ...booking, status: "confirmed" }).catch((err) =>
-          console.error("Payment record creation failed:", err),
+
+      // FIX: this action writes directly to /bookings via updateDoc(),
+      // bypassing bookingStatus.js's transitionBookingStatus() — the only
+      // place that used to release a booking's /bookingAvailability slot
+      // (see that file's RELEASES_AVAILABILITY set and its own comment
+      // flagging this exact gap). Without this, a booking cancelled/
+      // rejected/completed from the dealer dashboard kept blocking its
+      // car's dates for every other customer until the ORIGINAL dropoff
+      // date passed, even though the booking itself was long since
+      // cancelled. Mirrors bookingStatus.js's release set, plus REJECTED
+      // (a booking rejected pre-approval never had a real reservation to
+      // begin with and should release just as cancelling one does).
+      const RELEASES_AVAILABILITY = new Set([
+        "cancelled",
+        "rejected",
+        "completed",
+        "no_show",
+      ]);
+      if (RELEASES_AVAILABILITY.has(newStatus)) {
+        deleteDoc(doc(db, "bookingAvailability", booking.id)).catch((err) =>
+          console.error("Failed to release bookingAvailability slot:", err),
         );
       }
+
+      // FIX: createPaymentRecord() used to fire right here, the moment the
+      // dealer approves the booking — well before any money actually
+      // changed hands. That's now moved to PickupVerificationModal.jsx,
+      // firing only once the dealer explicitly confirms payment was
+      // received during the physical handover (see HandoverConfirmation.jsx's
+      // new "Payment Confirmation" step) — matching the app's own
+      // "pay at pickup" design instead of ledgering a payment that hasn't
+      // actually been collected yet.
       if (booking.userEmail) {
         if (isConfirmed) {
+          // FIX: was sending raw USD carTotal/addonsTotal/total alongside
+          // the customer's real currency/currencySymbol — same mismatch
+          // fixed in Payment.jsx/Profile.jsx/statusScheduler.js/Admin.jsx.
+          // Converts using the rate locked in at booking time.
+          const approveRate = booking.exchangeRateAtBooking || 1;
           await sendApprovalEmail({
             name: booking.userName || booking.userEmail,
             email: booking.userEmail,
@@ -3888,9 +4194,9 @@ export default function DealerDashboard() {
             dropoff: booking.dropoff,
             days: booking.days,
             tripType: booking.tripType || "One Way",
-            carTotal: booking.carTotal || booking.total,
-            addonsTotal: booking.addonsTotal || 0,
-            total: booking.total,
+            carTotal: (booking.carTotal || booking.total || 0) * approveRate,
+            addonsTotal: (booking.addonsTotal || 0) * approveRate,
+            total: booking.totalDisplayed ?? (booking.total || 0) * approveRate,
             bookingId: booking.bookingId,
             addons: booking.addons || [],
             currency: booking.currency || "USD",
@@ -3904,7 +4210,8 @@ export default function DealerDashboard() {
             pickup: booking.pickup,
             dropoff: booking.dropoff,
             days: booking.days,
-            total: booking.total,
+            // FIX: was raw USD total alongside the real currency/symbol.
+            total: booking.totalDisplayed ?? booking.total,
             bookingId: booking.bookingId,
             reason,
             currency: booking.currency || "USD",
@@ -3934,8 +4241,6 @@ export default function DealerDashboard() {
     } catch (err) {
       console.error(err);
       notify("Action failed: " + err.message, "error");
-    } finally {
-      setActionLoading(null);
     }
   }
 
@@ -3987,16 +4292,13 @@ export default function DealerDashboard() {
         ["confirmed", "dealer_confirmed"].includes(b.status),
       ).length,
       completed: bookings.filter((b) => b.status === "completed").length,
-      revenue: bookings
-        .filter((b) =>
-          ["completed", "dealer_confirmed", "active"].includes(b.status),
-        )
-        .reduce((s, b) => s + (b.total || 0), 0),
-      monthlyRevenue: tm
-        .filter((b) =>
-          ["confirmed", "completed", "dealer_confirmed"].includes(b.status),
-        )
-        .reduce((s, b) => s + (b.total || 0), 0),
+      revenue: sumRevenueUsd(bookings),
+      monthlyRevenue: bookings.reduce((s, b) => {
+        const d = revenueDate(b);
+        return isRevenueBooking(b) && d && d.getMonth() === cm && d.getFullYear() === cy
+          ? s + bookingRevenueUsd(b)
+          : s;
+      }, 0),
       cancelledByDealer: bookings.filter(
         (b) => b.status === "cancelled" && b.cancelledBy === "dealer",
       ).length,
@@ -4007,8 +4309,8 @@ export default function DealerDashboard() {
         (b) => b.status === "cancelled" && b.cancelledBy === "user",
       ).length,
       avgVal:
-        bookings.length > 0
-          ? bookings.reduce((s, b) => s + (b.total || 0), 0) / bookings.length
+        countRevenueBookings(bookings) > 0
+          ? sumRevenueUsd(bookings) / countRevenueBookings(bookings)
           : 0,
       avgDays:
         bookings.length > 0
@@ -4039,7 +4341,9 @@ export default function DealerDashboard() {
         matchStatus = b.status === "cancelled" && b.cancelledBy === "admin";
       else if (bookingFilter === "cancelled_user")
         matchStatus = b.status === "cancelled" && b.cancelledBy === "user";
-      else matchStatus = b.status === bookingFilter;
+      else if (bookingFilter === "active")
+        matchStatus = TRIP_IN_PROGRESS_STATUSES.includes(b.status);
+      else matchStatus = normalizeBookingStatus(b) === bookingFilter;
       return matchSearch && matchCar && matchDate && matchStatus;
     });
     result = [...result].sort((a, b) => {
@@ -4104,8 +4408,7 @@ export default function DealerDashboard() {
           revenue: 0,
         };
       map[uid].bookings.push(b);
-      if (["confirmed", "completed", "dealer_confirmed"].includes(b.status))
-        map[uid].revenue += b.total || 0;
+      map[uid].revenue += bookingRevenueUsd(b);
     });
     return Object.values(map).sort(
       (a, b) => b.bookings.length - a.bookings.length,
@@ -4315,6 +4618,24 @@ export default function DealerDashboard() {
       ),
     },
     {
+      id: "reviews",
+      label: "Reviews",
+      icon: (
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+        </svg>
+      ),
+    },
+    {
       id: "analytics",
       label: "Analytics",
       icon: (
@@ -4331,6 +4652,47 @@ export default function DealerDashboard() {
           <line x1="18" y1="20" x2="18" y2="10" />
           <line x1="12" y1="20" x2="12" y2="4" />
           <line x1="6" y1="20" x2="6" y2="14" />
+        </svg>
+      ),
+    },
+    {
+      id: "commission",
+      label: "Commission",
+      icon: (
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <line x1="19" y1="5" x2="5" y2="19" />
+          <circle cx="6.5" cy="6.5" r="2.5" />
+          <circle cx="17.5" cy="17.5" r="2.5" />
+        </svg>
+      ),
+    },
+    {
+      id: "documents",
+      label: "Documents",
+      icon: (
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <polyline points="14 2 14 8 20 8" />
+          <line x1="16" y1="13" x2="8" y2="13" />
+          <line x1="16" y1="17" x2="8" y2="17" />
         </svg>
       ),
     },
@@ -4368,10 +4730,14 @@ function SettingsTab() {
   const [theme, setTheme] = useState(localStorage.getItem("dealerTheme") || "dark");
   const [settingsProfileCollapsed, setSettingsProfileCollapsed] = useState(true);
   const logoInputRef = useRef();
+  const [pinMsg, setPinMsg] = useState("");
 
   const [form, setForm] = useState({
     businessName: dealerData?.businessName || "",
     businessAddress: dealerData?.businessAddress || "",
+    // exact map position (optional): when set, customers are routed here instead of to the typed address
+    lat: dealerData?.lat ?? "",
+    lng: dealerData?.lng ?? "",
     city: dealerData?.city || "",
     state: dealerData?.state || "",
     country: dealerData?.country || "India",
@@ -4470,6 +4836,24 @@ function SettingsTab() {
     } finally {
       setSaving(false);
     }
+  }
+
+  // Save the dealer's exact position from this device's location (stand at the shop and press the button).
+  function pinHere() {
+    if (!navigator.geolocation) {
+      setPinMsg("This browser cannot read a location.");
+      return;
+    }
+    setPinMsg("Reading your location...");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        field("lat", Number(pos.coords.latitude.toFixed(6)));
+        field("lng", Number(pos.coords.longitude.toFixed(6)));
+        setPinMsg("Location captured. Press Save to keep it.");
+      },
+      () => setPinMsg("Could not read your location. Allow location access and try again."),
+      { enableHighAccuracy: true, timeout: 15000 },
+    );
   }
 
   const si = {
@@ -5189,6 +5573,34 @@ function SettingsTab() {
                   <Field label="Street Address" span2>
                     <input value={form.businessAddress} onChange={e => field("businessAddress", e.target.value)} style={si} placeholder="123 Main Street" onFocus={e => (e.target.style.borderColor = "#60a5fa")} onBlur={e => (e.target.style.borderColor = "rgba(255,255,255,.1)")} />
                   </Field>
+                  <Field label="Exact map location (used for customer directions)" span2>
+                    <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        onClick={pinHere}
+                        style={{ padding: "9px 14px", borderRadius: "10px", border: "1px solid rgba(96,165,250,0.4)", background: "rgba(96,165,250,0.1)", color: "#60a5fa", fontSize: "12px", fontWeight: "700", cursor: "pointer" }}
+                      >
+                        📍 Use my current location as the shop location
+                      </button>
+                      {form.lat !== "" && form.lng !== "" ? (
+                        <>
+                          <span style={{ fontSize: "12px", color: "#22c55e", fontWeight: "600" }}>
+                            Pinned: {Number(form.lat).toFixed(5)}, {Number(form.lng).toFixed(5)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => { field("lat", ""); field("lng", ""); setPinMsg(""); }}
+                            style={{ padding: "4px 10px", borderRadius: "8px", border: "1px solid rgba(239,68,68,0.35)", background: "transparent", color: "#ef4444", fontSize: "11px", cursor: "pointer" }}
+                          >
+                            Clear
+                          </button>
+                        </>
+                      ) : (
+                        <span style={{ fontSize: "12px", opacity: 0.6 }}>Not set: customers are routed to the street address above.</span>
+                      )}
+                      {pinMsg && <span style={{ fontSize: "12px", opacity: 0.8 }}>{pinMsg}</span>}
+                    </div>
+                  </Field>
                   <Field label="City *">
                     <input value={form.city} onChange={e => field("city", e.target.value)} style={si} placeholder="Mumbai" onFocus={e => (e.target.style.borderColor = "#60a5fa")} onBlur={e => (e.target.style.borderColor = "rgba(255,255,255,.1)")} />
                   </Field>
@@ -5569,7 +5981,8 @@ function SettingsTab() {
 }
 
 // ── Analytics Tab ───────────────────────────────────────
-function AnalyticsTab() {
+function AnalyticsTab({ bookings, stats }) {
+  const { money } = useMoney();
   const [activeMetric, setActiveMetric] = useState("revenue");
   const [hoveredBar, setHoveredBar] = useState(null);
   const [analyticsFilterCollapsed, setAnalyticsFilterCollapsed] = useState(true);
@@ -5585,8 +5998,7 @@ function AnalyticsTab() {
       const key = d.toLocaleDateString("en-US", { month: "short", year: "2-digit" });
       if (!map[key]) map[key] = { bookings: 0, revenue: 0, cancelled: 0, completed: 0 };
       map[key].bookings++;
-      if (["completed", "dealer_confirmed", "active"].includes(b.status))
-        map[key].revenue += b.total || 0;
+      map[key].revenue += bookingRevenueUsd(b);
       if (b.status === "cancelled") map[key].cancelled++;
       if (b.status === "completed") map[key].completed++;
     });
@@ -5600,8 +6012,7 @@ function AnalyticsTab() {
       if (!b.carModel) return;
       if (!map[b.carModel]) map[b.carModel] = { bookings: 0, revenue: 0, completed: 0 };
       map[b.carModel].bookings++;
-      if (["confirmed", "completed", "dealer_confirmed"].includes(b.status))
-        map[b.carModel].revenue += b.total || 0;
+      map[b.carModel].revenue += bookingRevenueUsd(b);
       if (b.status === "completed") map[b.carModel].completed++;
     });
     return Object.entries(map).sort((a, b) => b[1].bookings - a[1].bookings).slice(0, 5);
@@ -5610,7 +6021,12 @@ function AnalyticsTab() {
   // ── Status breakdown ───────────────────────────────────────────────────────
   const statusBreakdown = useMemo(() => {
     const counts = {};
-    bookings.forEach((b) => { counts[b.status] = (counts[b.status] || 0) + 1; });
+    bookings.forEach((b) => {
+      // "active" = any live trip stage (incl. legacy "active"), so the
+      // breakdown card keeps working now that trips have several stages.
+      const k = TRIP_IN_PROGRESS_STATUSES.includes(b.status) ? "active" : b.status;
+      counts[k] = (counts[k] || 0) + 1;
+    });
     return counts;
   }, [bookings]);
 
@@ -5627,8 +6043,8 @@ function AnalyticsTab() {
     ? ((stats.completed / bookings.length) * 100).toFixed(1)
     : "0.0";
 
-  const avgBookingValue = bookings.length > 0
-    ? (bookings.reduce((s, b) => s + (b.total || 0), 0) / bookings.length).toFixed(0)
+  const avgBookingValue = countRevenueBookings(bookings) > 0
+    ? (sumRevenueUsd(bookings) / countRevenueBookings(bookings)).toFixed(0)
     : 0;
 
   const PALETTE = ["#a855f7", "#a855f7", "#22c55e", "#f59e0b", "#ec4899"];
@@ -6161,7 +6577,7 @@ function SidebarBtn({ active, color = "#818cf8", kpiColor = "#059669", icon, lab
             {[
               {
                 label: "Total Revenue",
-                value: `$${totalRevenue.toLocaleString()}`,
+                value: money(totalRevenue),
                 color: "#22c55e",
                 icon: (
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
@@ -6231,7 +6647,7 @@ function SidebarBtn({ active, color = "#818cf8", kpiColor = "#059669", icon, lab
               },
               {
                 label: "Avg. Value",
-                value: `$${Number(avgBookingValue).toLocaleString()}`,
+                value: money(Number(avgBookingValue)),
                 color: "#06b6d4",
                 icon: (
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
@@ -6298,7 +6714,7 @@ function SidebarBtn({ active, color = "#818cf8", kpiColor = "#059669", icon, lab
                   {topCars[0][1].bookings} bookings
                 </span>
                 <span style={{ fontSize: "18px", color: "#22c55e", fontWeight: "800" }}>
-                  ${topCars[0][1].revenue.toLocaleString()}
+                  {money(topCars[0][1].revenue)}
                 </span>
               </div>
               
@@ -6439,7 +6855,7 @@ function SidebarBtn({ active, color = "#818cf8", kpiColor = "#059669", icon, lab
           {[
             {
               label: "Total Revenue",
-              value: `$${totalRevenue.toLocaleString()}`,
+              value: money(totalRevenue),
               color: "#22c55e",
               icon: (
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
@@ -6509,7 +6925,7 @@ function SidebarBtn({ active, color = "#818cf8", kpiColor = "#059669", icon, lab
             },
             {
               label: "Avg. Value",
-              value: `$${Number(avgBookingValue).toLocaleString()}`,
+              value: money(Number(avgBookingValue)),
               color: "#06b6d4",
               icon: (
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
@@ -6584,7 +7000,7 @@ function SidebarBtn({ active, color = "#818cf8", kpiColor = "#059669", icon, lab
                   {topCars[0][1].bookings} bookings
                 </span>
                 <span style={{ fontSize: "18px", color: "#22c55e", fontWeight: "800" }}>
-                  ${topCars[0][1].revenue.toLocaleString()}
+                  {money(topCars[0][1].revenue)}
                 </span>
               </div>
               
@@ -6710,7 +7126,7 @@ function SidebarBtn({ active, color = "#818cf8", kpiColor = "#059669", icon, lab
                 {[
                   {
                     label: "Total Revenue",
-                    value: `$${totalRevenue.toLocaleString()}`,
+                    value: money(totalRevenue),
                     change: "+12%",
                     up: true,
                     color: "#22c55e",
@@ -6724,7 +7140,7 @@ function SidebarBtn({ active, color = "#818cf8", kpiColor = "#059669", icon, lab
                   },
                   {
                     label: "Monthly Revenue",
-                    value: `$${stats.monthlyRevenue.toLocaleString()}`,
+                    value: money(stats.monthlyRevenue),
                     change: "+8%",
                     up: true,
                     color: "#a855f7",
@@ -6740,7 +7156,7 @@ function SidebarBtn({ active, color = "#818cf8", kpiColor = "#059669", icon, lab
                   },
                   {
                     label: "Avg. Booking",
-                    value: `$${Number(avgBookingValue).toLocaleString()}`,
+                    value: money(Number(avgBookingValue)),
                     change: "+3%",
                     up: true,
                     color: "#a855f7",
@@ -7052,7 +7468,7 @@ function SidebarBtn({ active, color = "#818cf8", kpiColor = "#059669", icon, lab
                                   boxShadow: isHovered ? "0 4px 16px rgba(5,150,105,0.15)" : "none",
                                 }}>
                                   {activeMetric === "revenue"
-                                    ? d.value >= 1000 ? `$${(d.value / 1000).toFixed(1)}k` : `$${d.value}`
+                                    ? money(d.value, { compact: true })
                                     : `${d.value} bk`}
                                 </div>
 
@@ -7142,7 +7558,7 @@ function SidebarBtn({ active, color = "#818cf8", kpiColor = "#059669", icon, lab
                                   Total Revenue
                                 </p>
                                 <p style={{ margin: "2px 0 0", fontSize: "16px", fontWeight: "800", color: "#34d399" }}>
-                                  ${barData.reduce((sum, d) => sum + d.raw.revenue, 0).toLocaleString()}
+                                  {money(barData.reduce((sum, d) => sum + d.raw.revenue, 0))}
                                 </p>
                               </div>
                               <div style={{ textAlign: "right" }}>
@@ -7150,7 +7566,7 @@ function SidebarBtn({ active, color = "#818cf8", kpiColor = "#059669", icon, lab
                                   Avg Monthly
                                 </p>
                                 <p style={{ margin: "2px 0 0", fontSize: "16px", fontWeight: "800", color: "#fff" }}>
-                                  ${(barData.reduce((sum, d) => sum + d.raw.revenue, 0) / Math.max(barData.length, 1)).toLocaleString()}
+                                  {money(barData.reduce((sum, d) => sum + d.raw.revenue, 0) / Math.max(barData.length, 1))}
                                 </p>
                               </div>
                             </>
@@ -7296,7 +7712,7 @@ function SidebarBtn({ active, color = "#818cf8", kpiColor = "#059669", icon, lab
                       >
                         <span style={{ fontSize: "12px", color: "rgba(255,255,255,0.6)", fontWeight: "600" }}>{month}</span>
                         <span style={{ fontSize: "12px", color: "#22c55e", fontWeight: "700" }}>
-                          {data.revenue >= 1000 ? `$${(data.revenue / 1000).toFixed(1)}k` : `$${data.revenue}`}
+                          {money(data.revenue, { compact: true })}
                         </span>
                         <span style={{ fontSize: "12px", color: "#a855f7", fontWeight: "700" }}>{data.bookings}</span>
                       </div>
@@ -7382,7 +7798,7 @@ function SidebarBtn({ active, color = "#818cf8", kpiColor = "#059669", icon, lab
                               <div style={{ display: "flex", alignItems: "center", gap: "16px", flexShrink: 0, flexWrap: "wrap" }}>
                                 <span style={{ fontSize: "12px", color: "rgba(255,255,255,0.4)", fontWeight: "600" }}>{data.bookings} bookings</span>
                                 <span style={{ fontSize: "12px", color: c, fontWeight: "700" }}>{pct}% share</span>
-                                <span style={{ fontSize: "16px", color: "#22c55e", fontWeight: "800" }}>${data.revenue.toLocaleString()}</span>
+                                <span style={{ fontSize: "16px", color: "#22c55e", fontWeight: "800" }}>{money(data.revenue)}</span>
                               </div>
                             </div>
                             <div style={{ height: "5px", borderRadius: "5px", background: "rgba(0,0,0,0.3)", overflow: "hidden" }}>
@@ -7749,6 +8165,25 @@ return (
               >
                 {dealerData.city || "Location"}
               </p>
+              {(() => {
+                const ok = dealerData.verificationStatus === "verified";
+                const c = ok ? "#22c55e" : "#ef4444";
+                return (
+                  <p
+                    title={ok ? "Your documents are verified. Your cars are visible to customers." : "Your cars are hidden from customers until all required documents are verified."}
+                    style={{
+                      margin: "6px 0 0", display: "inline-flex", alignItems: "center", gap: "5px",
+                      padding: "2px 9px", borderRadius: "999px", fontSize: "10px", fontWeight: 800,
+                      textTransform: "uppercase", letterSpacing: "0.4px", color: c,
+                      background: ok ? "rgba(34,197,94,0.12)" : "rgba(239,68,68,0.12)",
+                      border: `1px solid ${ok ? "rgba(34,197,94,0.35)" : "rgba(239,68,68,0.35)"}`,
+                    }}
+                  >
+                    <span style={{ width: 6, height: 6, borderRadius: "50%", background: c, display: "inline-block" }} />
+                    {ok ? "Verified" : "Documents pending"}
+                  </p>
+                );
+              })()}
             </div>
           )}
         </div>
@@ -8147,6 +8582,7 @@ return (
           "extensionRequests",
           "assistance",
           "notifications",
+          "reviews",
           "settings",
         ].includes(activeTab) && (
           <div
@@ -8184,14 +8620,14 @@ return (
                   {[
                     {
                       label: "Total Revenue",
-                      value: `$${stats.revenue.toLocaleString()}`,
+                      value: money(stats.revenue),
                       change: 12,
                       color: "#10b981",
                       sub: "All time",
                     },
                     {
                       label: "Monthly Revenue",
-                      value: `$${stats.monthlyRevenue.toLocaleString()}`,
+                      value: money(stats.monthlyRevenue),
                       change: 8,
                       color: "#3b82f6",
                       sub: "This month",
@@ -8212,7 +8648,7 @@ return (
                     },
                     {
                       label: "Avg. Value",
-                      value: `$${stats.avgVal.toFixed(0)}`,
+                      value: money(stats.avgVal, { decimals: 0, fixed: true }),
                       change: 3,
                       color: "#06b6d4",
                       sub: "Per booking",
@@ -8392,6 +8828,54 @@ return (
                 </svg>
               </button>
             </div>
+          </div>
+        )}
+
+        {/* ── Under-verification banner: shown until the 3 required documents are verified ── */}
+        {dealerData && dealerData.verificationStatus !== "verified" && activeTab !== "documents" && (
+          <div
+            style={{
+              margin: "12px 24px 0",
+              padding: "12px 16px",
+              borderRadius: "12px",
+              background: "rgba(239,68,68,0.08)",
+              border: "1px solid rgba(239,68,68,0.4)",
+              color: "#f87171",
+              fontSize: "13px",
+              fontWeight: 600,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "12px",
+              flexWrap: "wrap",
+            }}
+          >
+            <span>
+              {(() => {
+                const need = ["gst_certificate", "business_registration", "owner_id"];
+                const docs = dealerData.documents || {};
+                const done = need.filter((id) => docs[id] && docs[id].status === "verified").length;
+                const rejected = need.filter((id) => docs[id] && docs[id].status === "rejected").length;
+                return `Verification pending (${done} of 3 required documents verified): your cars are hidden from customers until QuickWheels verifies all 3.${rejected ? ` ${rejected} document(s) were rejected: please upload a new file.` : ""}`;
+              })()}
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveTab("documents")}
+              style={{
+                background: "linear-gradient(30deg,#0400ff,#4ce3f7)",
+                border: "none",
+                borderRadius: "8px",
+                color: "#fff",
+                padding: "7px 14px",
+                fontWeight: 700,
+                fontSize: "12px",
+                cursor: "pointer",
+                fontFamily: "Quicksand,sans-serif",
+              }}
+            >
+              Open Documents
+            </button>
           </div>
         )}
 
@@ -8776,7 +9260,7 @@ return (
                             {
                               id: "revenue",
                               label: "Revenue",
-                              value: `$${stats.revenue.toLocaleString()}`,
+                              value: money(stats.revenue),
                               iconColor: "#22c55e",
                               onClick: null,
                               icon: (
@@ -8999,7 +9483,7 @@ return (
                                     {car.model}
                                   </p>
                                   <p style={{ margin: 0, color: "#a855f7", fontSize: "12px", fontWeight: "800" }}>
-                                    ${car.price}
+                                    {money(car.price)}
                                     <span style={{ color: "rgba(255,255,255,.35)", fontWeight: "400", fontSize: "10px" }}>/day</span>
                                   </p>
                                 </div>
@@ -9262,6 +9746,11 @@ return (
                           <option value="dealer_confirmed" style={{ background: "#111" }}>📤 Dealer Approved</option>
                           <option value="confirmed" style={{ background: "#111" }}>✅ Confirmed</option>
                           <option value="active" style={{ background: "#111" }}>🚀 Active Trips</option>
+                          {FLOW_FILTER_OPTIONS.map((o) => (
+                            <option key={o.value} value={o.value} style={{ background: "#111" }}>
+                              {o.icon} {o.label}
+                            </option>
+                          ))}
                           <option value="on_hold" style={{ background: "#111" }}>⏸ On Hold</option>
                           <option value="completed" style={{ background: "#111" }}>🏁 Completed</option>
                           <option value="cancelled_dealer" style={{ background: "#111" }}>🔶 Cancelled by You</option>
@@ -9856,7 +10345,7 @@ return (
                                   {car.isAvailable ? "LIVE" : "HIDDEN"}
                                 </div>
                                 <div style={{ position: "absolute", bottom: "12px", left: "14px" }}>
-                                  <span style={{ color: "#fff", fontWeight: "800", fontSize: "22px" }}>${car.price}</span>
+                                  <span style={{ color: "#fff", fontWeight: "800", fontSize: "22px" }}>{money(car.price)}</span>
                                   <span style={{ color: "rgba(255,255,255,.55)", fontSize: "12px" }}>/day</span>
                                 </div>
                                 <div
@@ -10751,7 +11240,7 @@ return (
                                 {userBookings.length} <span style={{ fontSize: "12px", opacity: 0.5 }}>Bookings</span>
                               </p>
                               <p className="revenue" style={{ margin: "2px 0 0", fontSize: "13px", color: "#22c55e", fontWeight: "700" }}>
-                                ${selectedUser.revenue?.toLocaleString() || 0} Revenue
+                                {money(selectedUser.revenue ?? 0)} Revenue
                               </p>
                             </div>
                           </div>
@@ -10958,7 +11447,7 @@ return (
                                         Revenue
                                       </p>
                                       <p style={{ margin: 0, fontSize: "16px", color: "#22c55e", fontWeight: "800" }}>
-                                        ${u.revenue.toLocaleString()}
+                                        {money(u.revenue)}
                                       </p>
                                     </div>
                                     <button
@@ -12257,13 +12746,7 @@ return (
                           filterPriority={notifPriorityFilter}
                           filterType={notifTypeFilter}
                           searchTerm={notifSearchTerm}
-                          onNotificationAction={(n) => {
-                            if (n.type === "extension_request") switchTab("extensionRequests");
-                            else if (n.type === "late_return_alert" || n.type === "return_due") switchTab("lateReturns");
-                            else if (n.type === "breakdown_request") switchTab("assistance");
-                            else if (n.type === "sos_alert") switchTab("assistance");
-                            else switchTab("bookings");
-                          }}
+                          onNotificationAction={(n) => { const tab = dealerTabFor(n); switchTab(tab); if (tab === "bookings" && n.bookingId) focusBookingSoon(n.bookingId); }}
                           onNotificationsLoaded={setNotifications}
                         />
                       </div>
@@ -12273,7 +12756,33 @@ return (
               )}
 
               {/* ══ ANALYTICS ══ */}
-              {activeTab === "analytics" && <AnalyticsTab />}
+              {activeTab === "analytics" && <AnalyticsTab bookings={bookings} stats={stats} />}
+
+              {/* ══ REVIEWS ══ */}
+              {activeTab === "reviews" && (
+                <ReviewsPanel
+                  reviews={dealerReviews}
+                  height="100%"
+                  emptyText="No reviews yet. They appear here after a customer rates a completed trip."
+                  header={
+                    <SectionHeader
+                      title="Customer Reviews"
+                      sub="What customers said after completed trips with your vehicles"
+                      badge="VERIFIED REVIEWS METRIC"
+                      icon={
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+                          <polyline points="22 4 12 14.01 9 11.01" />
+                        </svg>
+                      }
+                    />
+                  }
+                />
+              )}
+
+              {/* ══ DOCUMENTS ══ */}
+              {activeTab === "documents" && <DealerDocumentsTab dealerId={dealerData?.id} />}
+              {activeTab === "commission" && <CommissionPanel />}
 
               {/* ══ SETTINGS ══ */}
               {activeTab === "settings" && <SettingsTab />}
@@ -12344,6 +12853,45 @@ return (
           }}
         />
       )}
+      {showPickupVerification &&
+        selectedBookingForVerification &&
+        selectedPickupInspection && (
+          <PickupVerificationModal
+            booking={selectedBookingForVerification}
+            inspectionData={selectedPickupInspection}
+            onComplete={() => {
+              // Live onSnapshot listener on /bookings picks up the
+              // status transition write automatically — just
+              // close the modal and clear the verification-scoped state.
+              setShowPickupVerification(false);
+              setSelectedBookingForVerification(null);
+              setSelectedPickupInspection(null);
+            }}
+            onCancel={() => {
+              setShowPickupVerification(false);
+              setSelectedBookingForVerification(null);
+              setSelectedPickupInspection(null);
+            }}
+          />
+        )}
+      {showReturnVerification &&
+        selectedBookingForVerification &&
+        selectedReturnInspection && (
+          <ReturnVerificationModal
+            booking={selectedBookingForVerification}
+            returnInspection={selectedReturnInspection}
+            onComplete={() => {
+              setShowReturnVerification(false);
+              setSelectedBookingForVerification(null);
+              setSelectedReturnInspection(null);
+            }}
+            onCancel={() => {
+              setShowReturnVerification(false);
+              setSelectedBookingForVerification(null);
+              setSelectedReturnInspection(null);
+            }}
+          />
+        )}
     </div>
   );
 }

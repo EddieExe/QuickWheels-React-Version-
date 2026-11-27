@@ -1,8 +1,11 @@
 // src/components/dealer/inspection/ReturnInspection.jsx
 import { useState, useEffect } from "react";
-import { doc, updateDoc, setDoc, getDoc } from "firebase/firestore";
+import { doc, setDoc } from "firebase/firestore";
 import { db } from "../../../firebase";
 import PhotoUpload from "./PhotoUpload";
+import { getChargePolicy, getChargeWarnings, getChargeBlockers } from "../../../config/extraChargePolicy";
+import { transitionBookingStatus } from "../../../utils/bookingStatus";
+import { BOOKING_STATUS } from "../../../utils/statusTransitions";
 import DamageReport from "./DamageReport";
 import { 
   uploadInspectionPhotos, 
@@ -10,8 +13,8 @@ import {
   formatInspectionData,
   calculateMileageCharge,
   calculateFuelCharge,
-  calculateLateFee
 } from "../../../utils/inspectionUtils";
+import { calculateLateReturnPenalty, calculateEarlyReturnCredit, resolveExpectedReturn } from "../../../config/paymentConfig";
 
 const T = {
   cyan: "#9333ea",
@@ -21,7 +24,15 @@ const T = {
 };
 
 export default function ReturnInspection({ booking, pickupInspection, onComplete, onCancel }) {
+  // Display-only conversion of the flat USD fee schedule into the booking's currency.
+  const policy = getChargePolicy(booking); // all rates/fees come from here
+  const dispFx = booking.exchangeRateAtBooking || 1;
+  const dispSym = booking.currencySymbol || "$";
+  const fmtUSD = (usd) => `${dispSym}${(usd * dispFx).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
   const [currentStep, setCurrentStep] = useState(0);
+  // Odometer value the dealer has acknowledged a charge warning for. Tied to the
+  // value (not a plain boolean) so editing the reading re-triggers the check.
+  const [ackedOdometer, setAckedOdometer] = useState(null);
   const [loading, setLoading] = useState(false);
   const [location, setLocation] = useState(null);
   const [damages, setDamages] = useState([]);
@@ -42,7 +53,9 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
     mileage: { charge: 0, extraKms: 0 },
     fuel: { charge: 0, difference: 0 },
     late: { charge: 0, daysLate: 0, hoursLate: 0 },
+    extension: { charge: 0, usedDays: 0, approvedDays: 0 },
     totalExtraCharges: 0,
+    earlyReturn: { credit: 0, unusedDays: 0 },
   });
 
   const steps = [
@@ -66,36 +79,107 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
         (new Date(booking.dropoffDate) - new Date(booking.pickupDate)) / (1000 * 60 * 60 * 24)
       );
       
+      // Included km/day and the per-km rate now come from the charge policy (derived
+      // from this car's daily rate) instead of a flat $0.50/km.
       const mileage = calculateMileageCharge(
         pickupInspection.odometer,
         parseInt(formData.odometer),
-        days
+        days,
+        policy.includedKmsPerDay,
+        policy.extraKmRateUSD
       );
       
       const fuel = calculateFuelCharge(
         pickupInspection.fuelLevel,
-        parseFloat(formData.fuelLevel)
+        parseFloat(formData.fuelLevel),
+        policy.fuelPricePerLiterUSD,
+        "percent",
+        policy.tankLiters
       );
       
-      const late = calculateLateFee(
+      // FIX: previously passed new Date().toISOString().split('T')[0] — which
+      // strips the time and always evaluates to midnight UTC of today. Since
+      // the booking's dropoffDate almost always has a later time-of-day, that
+      // made (actual - expected) negative — and clamped to 0 — for ANY return
+      // happening on the same calendar day as the deadline, no matter how many
+      // hours late. Same-day late returns were silently charged $0. Passing
+      // the full timestamp fixes both the hours-late and days-late math.
+      // SINGLE late-fee formula: the same calculateLateReturnPenalty() the
+      // backend scheduler and bookingStatus.applyLateReturnFee() use (2h grace,
+      // dailyRate x started days x 1.5, 7-day cap, same daily-rate basis), so the
+      // fee the customer was notified about, the ledger entry and this bill all
+      // agree. This used to be a separate hourly/daily formula.
+      const lateResult = calculateLateReturnPenalty(
+        (booking.total || 0) / (policy.days || 1),
         booking.dropoffDate,
-        new Date().toISOString().split('T')[0],
-        booking.dailyRate || 50
+        new Date()
       );
+      const late = {
+        charge: lateResult.isLate ? lateResult.penaltyAmount : 0,
+        daysLate: lateResult.extraDays,
+        hoursLate: Math.max(0, Math.round((Date.now() - (resolveExpectedReturn(booking.dropoffDate)?.getTime() ?? Date.now())) / 3600000)),
+      };
       
+      // Approved trip extensions are billed HERE, at return, and only for the extra days
+      // the customer actually used. extensionCost is the approved total (USD); it was
+      // saved on the booking but nothing ever charged it, so extension days were free.
+      //   days used = whole days past the ORIGINAL return time (2h grace), capped at the
+      //   days approved. Back by the original time = nothing to pay.
+      // (A date-only original return means "by the end of that day".)
+      const extApproved = Number(booking.extensionDays) || 0;
+      let extension = { charge: 0, usedDays: 0, approvedDays: extApproved };
+      if (extApproved > 0 && Number(booking.extensionCost) > 0) {
+        const orig = booking.originalDropoffDate || booking.dropoffDate;
+        const due = (resolveExpectedReturn(orig) || new Date(orig)).getTime();
+        const overMs = Date.now() - due - 2 * 3600000;
+        const usedDays = Math.min(extApproved, Math.max(0, Math.ceil(overMs / 86400000)));
+        extension = {
+          usedDays,
+          approvedDays: extApproved,
+          charge: Math.round(usedDays * (Number(booking.extensionCost) / extApproved) * 100) / 100,
+        };
+      }
+
       const damageTotal = damages.reduce((sum, d) => sum + (d.penalty || 0), 0);
-      const cleaningFee = formData.cleaningCondition === "clean" ? 0 : 50;
+      // Was a flat 50 for ANY dirt level, even though the dropdown advertised 25/50/100.
+      const cleaningFee = policy.cleaningFeeUSD(formData.cleaningCondition);
       
+      // Early return: 50% of the day price for each full unused day (see paymentConfig.js).
+      const early = calculateEarlyReturnCredit(
+        (booking.total || 0) / (policy.days || 1),
+        policy.days,
+        booking.originalDropoffDate || booking.dropoffDate,
+        new Date()
+      );
+
       setCalculations({
+        earlyReturn: { credit: early.creditAmount, unusedDays: early.unusedDays },
         mileage: { charge: mileage.charge, extraKms: mileage.extraKms, totalKms: mileage.totalKms },
         fuel: { charge: fuel.charge, difference: fuel.difference },
         late: { charge: late.charge, daysLate: late.daysLate, hoursLate: late.hoursLate },
+        extension,
         damageTotal,
         cleaningFee,
-        totalExtraCharges: mileage.charge + fuel.charge + late.charge + damageTotal + cleaningFee,
+        totalExtraCharges: mileage.charge + fuel.charge + late.charge + extension.charge + damageTotal + cleaningFee,
       });
     }
-  }, [formData.fuelLevel, formData.odometer, damages, pickupInspection, booking]);
+  }, [formData.fuelLevel, formData.odometer, formData.cleaningCondition, damages, pickupInspection, booking]);
+
+  // Charge sanity gate: warnings must be acknowledged, implausible figures
+  // (odometer typos) must be corrected. Enforced on submit as well as on Next,
+  // because the step tabs let the dealer jump straight to the last step.
+  const chargeWarnings = getChargeWarnings({
+    extraKmCharge: calculations.mileage.charge,
+    baseRental: policy.dailyRateUSD * policy.days,
+    totalKms: calculations.mileage.totalKms || 0,
+    days: policy.days,
+  });
+  const chargeBlockers = getChargeBlockers({
+    totalKms: calculations.mileage.totalKms || 0,
+    days: policy.days,
+  });
+  const needsAck = chargeWarnings.length > 0 && ackedOdometer !== formData.odometer;
+  const chargeGateClosed = chargeBlockers.length > 0 || needsAck;
 
   const handleDamageAdd = (damage) => {
     setDamages([...damages, { ...damage, id: Date.now(), timestamp: new Date().toISOString() }]);
@@ -124,7 +208,37 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
         ...damage,
         photos: uploadedDamagePhotos.slice(index * 3, (index + 1) * 3),
       }));
-      
+
+      // FIX: extraCharges must be FLAT numbers + a separate `breakdown` object.
+      // Both generateInvoiceHTML() (verificationUtils.js) and
+      // ReturnVerificationModal read extraCharges.mileage / .fuel / .damages /
+      // .cleaning / .lateReturn as plain numbers (calling .toFixed() on them,
+      // comparing with > 0). The previous version stored nested objects
+      // ({charge, extraKms, ...}) for mileage/fuel/lateReturn and omitted
+      // damages/cleaning entirely — which silently broke the invoice and the
+      // verification modal's summary (damage/cleaning fees never displayed,
+      // and .toFixed() would throw on the object fields).
+      const extraCharges = {
+        mileage: calculations.mileage.charge,
+        fuel: calculations.fuel.charge,
+        damages: calculations.damageTotal,
+        cleaning: calculations.cleaningFee,
+        lateReturn: calculations.late.charge,
+        extension: calculations.extension.charge,
+        earlyReturnCredit: calculations.earlyReturn.credit,
+        total: calculations.totalExtraCharges,
+        breakdown: {
+          earlyReturnUnusedDays: calculations.earlyReturn.unusedDays,
+          extensionDaysUsed: calculations.extension.usedDays,
+          extensionDaysApproved: calculations.extension.approvedDays,
+          extraKms: calculations.mileage.extraKms,
+          totalKms: calculations.mileage.totalKms,
+          fuelDifference: calculations.fuel.difference,
+          daysLate: calculations.late.daysLate,
+          hoursLate: calculations.late.hoursLate,
+        },
+      };
+
       // Prepare inspection data
       const inspectionData = formatInspectionData({
         type: "return",
@@ -138,18 +252,16 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
         cleaningCondition: formData.cleaningCondition,
         cleaningFee: calculations.cleaningFee,
         documentsReturned: formData.documentsReturned,
-        extraCharges: {
-          mileage: calculations.mileage,
-          fuel: calculations.fuel,
-          lateReturn: calculations.late,
-          total: calculations.totalExtraCharges,
-        },
+        extraCharges,
         inspector: {
           name: formData.inspectorName,
           timestamp: new Date().toISOString(),
           location: location,
         },
         notes: formData.notes,
+        // "completed" here describes the INSPECTION record's own status,
+        // not the booking's status — those are two different fields, kept
+        // as-is intentionally.
         status: "completed",
       });
       
@@ -157,23 +269,70 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
       const inspectionRef = doc(db, "bookings", booking.id, "inspections", "return");
       await setDoc(inspectionRef, inspectionData);
       
-      // Update booking with extra charges
-      await updateDoc(doc(db, "bookings", booking.id), {
-        returnInspected: true,
-        returnInspectionDate: new Date().toISOString(),
-        returnOdometer: inspectionData.odometer,
-        returnFuel: inspectionData.fuelLevel,
-        extraCharges: calculations.totalExtraCharges,
-        extraChargesBreakdown: {
-          mileage: calculations.mileage.charge,
-          fuel: calculations.fuel.charge,
-          damages: calculations.damageTotal,
-          cleaning: calculations.cleaningFee,
-          lateReturn: calculations.late.charge,
+      // Update booking with extra charges. (Booking status is intentionally
+      // NOT touched here — it's set to the terminal "completed" state only
+      // at the end of ReturnVerificationModal's handleReleaseDeposit, after
+      // customer approval, invoice, and deposit release have all happened.)
+      // FIX (schema): this used to write extraCharges as a plain NUMBER
+      // (calculations.totalExtraCharges) here, while ReturnVerificationModal
+      // and every dashboard that reads booking.extraCharges expect an
+      // OBJECT with .total/.mileage/.fuel/etc. It only worked end-to-end
+      // because ReturnVerificationModal later overwrites this field with
+      // the correct object shape — but for the window between this write
+      // and that one, booking.extraCharges was the wrong type. Now writes
+      // the same object shape from the start.
+      //
+      // FIX (currency): every charge here is computed in raw USD
+      // (calculateMileageCharge/calculateFuelCharge/calculateLateFee and
+      // DamageReport.jsx's penalties are all flat USD figures) with no
+      // conversion — while booking.total/totalDisplayed already IS
+      // converted to the customer's real currency at booking time. That
+      // mismatch is exactly why dashboards/receipts showed a ₹ total next
+      // to $ line items. Converts every component using the same
+      // exchangeRateAtBooking the original total already used, so
+      // everything downstream (dashboards, receipt, invoice email) is
+      // consistently in one currency. The /inspections/return subcollection
+      // doc above (inspectionData.extraCharges) intentionally stays in raw
+      // USD as the canonical dealer-facing record — same
+      // canonical-USD-vs-converted-display split bookingCreationService.js
+      // already uses for the original booking total.
+      const fxRate = booking.exchangeRateAtBooking || 1;
+      const round2 = (n) => Math.round(n * 100) / 100;
+      const convertedCharges = {
+        mileage: round2(calculations.mileage.charge * fxRate),
+        fuel: round2(calculations.fuel.charge * fxRate),
+        damages: round2(calculations.damageTotal * fxRate),
+        cleaning: round2(calculations.cleaningFee * fxRate),
+        lateReturn: round2(calculations.late.charge * fxRate),
+        extension: round2(calculations.extension.charge * fxRate),
+      };
+      const extraChargesTotal = round2(
+        convertedCharges.mileage + convertedCharges.fuel + convertedCharges.damages +
+        convertedCharges.cleaning + convertedCharges.lateReturn + convertedCharges.extension
+      );
+      // driver_arrived → return_inspected, through the validated transition
+      // (the old code wrote the flags with a raw updateDoc and left the status
+      // untouched, so nothing in the UI knew the workflow had moved on).
+      const earlyCreditConverted = round2(calculations.earlyReturn.credit * fxRate);
+      const res = await transitionBookingStatus(booking.id, BOOKING_STATUS.RETURN_INSPECTED, {
+        confirmedBy: "dealer",
+        reason: "Return inspection completed",
+        additionalData: {
+          returnInspected: true,
+          returnInspectionDate: new Date().toISOString(),
+          returnOdometer: inspectionData.odometer,
+          returnFuel: inspectionData.fuelLevel,
+          extraCharges: {
+            ...convertedCharges,
+            total: extraChargesTotal,
+            earlyReturnCredit: earlyCreditConverted,
+            earlyReturnUnusedDays: calculations.earlyReturn.unusedDays,
+            exchangeRateAtCharge: fxRate,
+          },
+          extraChargesBreakdown: { ...convertedCharges, earlyReturnCredit: earlyCreditConverted },
         },
-        status: "completed",
-        completedAt: new Date().toISOString(),
       });
+      if (!res.success) throw new Error(res.error || "Could not advance booking status");
       
       onComplete(inspectionData);
     } catch (error) {
@@ -210,7 +369,11 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
             
             <DamageReport 
               onAddDamage={handleDamageAdd}
+              onRemoveDamage={handleDamageRemove}
               existingDamages={damages}
+              penalties={policy.damagePenaltiesUSD}
+              currencySymbol={dispSym}
+              exchangeRate={dispFx}
             />
             
             <div style={{ marginTop: "20px" }}>
@@ -305,9 +468,9 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
                   }}
                 >
                   <option value="clean">Clean (No fee)</option>
-                  <option value="moderate">Moderate Dirt ($25 fee)</option>
-                  <option value="dirty">Dirty ($50 fee)</option>
-                  <option value="excessive">Excessively Dirty ($100 fee)</option>
+                  <option value="moderate">Moderate Dirt ({fmtUSD(policy.cleaningFeeUSD("moderate"))} fee)</option>
+                  <option value="dirty">Dirty ({fmtUSD(policy.cleaningFeeUSD("dirty"))} fee)</option>
+                  <option value="excessive">Excessively Dirty ({fmtUSD(policy.cleaningFeeUSD("excessive"))} fee)</option>
                 </select>
               </div>
             </div>
@@ -315,6 +478,14 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
         );
         
       case 2: // Charges Summary
+        // FIX: every amount below used to be shown in raw USD regardless of
+        // the customer's actual booking currency — the dealer would see
+        // (and confirm) a number that didn't match what actually gets
+        // charged/stored/invoiced. Converted using the same
+        // exchangeRateAtBooking the original booking total already uses.
+        const fx = booking.exchangeRateAtBooking || 1;
+        const sym = booking.currencySymbol || "$";
+        const fmt = (usd) => `${sym}${(usd * fx).toFixed(2)}`;
         return (
           <div>
             <h3 style={{ color: "#fff", marginBottom: "20px" }}>Extra Charges Summary</h3>
@@ -328,13 +499,37 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
                 <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "8px" }}>
                   <span>Mileage Overcharge</span>
                   <span style={{ color: calculations.mileage.charge > 0 ? T.orange : T.green }}>
-                    ${calculations.mileage.charge.toFixed(2)}
+                    {fmt(calculations.mileage.charge)}
                   </span>
                 </div>
                 {calculations.mileage.extraKms > 0 && (
                   <div style={{ fontSize: "11px", color: T.textSec }}>
-                    {calculations.mileage.extraKms} extra km @ $0.50/km
+                    {calculations.mileage.extraKms} extra km @ {sym}{(policy.extraKmRateUSD * fx).toFixed(2)}/km
+                    {" "}({policy.includedKmsPerDay} km/day included)
                   </div>
+                )}
+                {chargeBlockers.map((msg, i) => (
+                  <div key={`b${i}`} style={{ marginTop: "8px", padding: "8px 10px", borderRadius: "8px", background: "rgba(239,68,68,.1)", border: "1px solid rgba(239,68,68,.4)", color: T.red, fontSize: "11px", fontWeight: "600" }}>
+                    ⛔ {msg}
+                  </div>
+                ))}
+                {chargeWarnings.map((msg, i) => (
+                  <div key={i} style={{ marginTop: "8px", padding: "8px 10px", borderRadius: "8px", background: "rgba(245,158,11,.08)", border: "1px solid rgba(245,158,11,.3)", color: "#f59e0b", fontSize: "11px" }}>
+                    ⚠️ {msg}
+                  </div>
+                ))}
+                {chargeWarnings.length > 0 && chargeBlockers.length === 0 && (
+                  <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", marginTop: "10px", cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={ackedOdometer === formData.odometer}
+                      onChange={(e) => setAckedOdometer(e.target.checked ? formData.odometer : null)}
+                      style={{ width: "16px", height: "16px", marginTop: "2px", flexShrink: 0 }}
+                    />
+                    <span style={{ fontSize: "11px", color: T.textSec }}>
+                      I have double-checked the pickup and return odometer readings and confirm these charges are correct.
+                    </span>
+                  </label>
                 )}
               </div>
               
@@ -342,7 +537,7 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
                 <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "8px" }}>
                   <span>Fuel Refill</span>
                   <span style={{ color: calculations.fuel.charge > 0 ? T.orange : T.green }}>
-                    ${calculations.fuel.charge.toFixed(2)}
+                    {fmt(calculations.fuel.charge)}
                   </span>
                 </div>
                 {calculations.fuel.difference > 0 && (
@@ -352,32 +547,41 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
                 )}
               </div>
               
+              {calculations.extension.approvedDays > 0 && (
+                <div style={{ marginBottom: "15px", paddingBottom: "15px", borderBottom: "1px solid rgba(255,255,255,.1)" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "8px" }}>
+                    <span>Trip Extension</span>
+                    <span style={{ color: calculations.extension.charge > 0 ? T.orange : T.green }}>
+                      {fmt(calculations.extension.charge)}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: "11px", color: T.textSec }}>
+                    {calculations.extension.approvedDays} extra day(s) were approved; {calculations.extension.usedDays} used.
+                    {calculations.extension.usedDays === 0 ? " Returned by the original return time, so nothing is charged." : " Charged only for the days used."}
+                  </div>
+                </div>
+              )}
+
               {calculations.late.charge > 0 && (
                 <div style={{ marginBottom: "15px", paddingBottom: "15px", borderBottom: "1px solid rgba(255,255,255,.1)" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "8px" }}>
                     <span>Late Return Fee</span>
-                    <span style={{ color: T.red }}>${calculations.late.charge.toFixed(2)}</span>
+                    <span style={{ color: T.red }}>{fmt(calculations.late.charge)}</span>
                   </div>
-                  {calculations.late.daysLate > 0 ? (
-                    <div style={{ fontSize: "11px", color: T.textSec }}>
-                      {calculations.late.daysLate} day(s) late
-                    </div>
-                  ) : calculations.late.hoursLate > 0 && (
-                    <div style={{ fontSize: "11px", color: T.textSec }}>
-                      {calculations.late.hoursLate} hour(s) late
-                    </div>
-                  )}
+                  <div style={{ fontSize: "11px", color: T.textSec }}>
+                    {calculations.late.hoursLate} hour(s) past the return time. 2 hours' grace, then 10% of the daily rate per hour (up to 1.5× the daily rate per day).
+                  </div>
                 </div>
               )}
               
               <div style={{ marginBottom: "15px", paddingBottom: "15px", borderBottom: "1px solid rgba(255,255,255,.1)" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "8px" }}>
                   <span>Damages ({damages.length} item{damages.length !== 1 ? "s" : ""})</span>
-                  <span style={{ color: T.red }}>${calculations.damageTotal.toFixed(2)}</span>
+                  <span style={{ color: T.red }}>{fmt(calculations.damageTotal)}</span>
                 </div>
                 {damages.map(d => (
                   <div key={d.id} style={{ fontSize: "11px", color: T.textSec, marginTop: "4px" }}>
-                    • {d.severity}: {d.description} (${d.penalty})
+                    • {d.severity}: {d.description} ({fmt(d.penalty)})
                   </div>
                 ))}
               </div>
@@ -386,7 +590,7 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
                 <div style={{ display: "flex", justifyContent: "space-between" }}>
                   <span>Cleaning Fee</span>
                   <span style={{ color: calculations.cleaningFee > 0 ? T.orange : T.green }}>
-                    ${calculations.cleaningFee.toFixed(2)}
+                    {fmt(calculations.cleaningFee)}
                   </span>
                 </div>
               </div>
@@ -394,9 +598,23 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
               <div style={{ marginTop: "15px" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", fontSize: "18px", fontWeight: "800" }}>
                   <span style={{ color: T.cyan }}>Total Extra Charges</span>
-                  <span style={{ color: T.orange }}>${calculations.totalExtraCharges.toFixed(2)}</span>
+                  <span style={{ color: T.orange }}>{fmt(calculations.totalExtraCharges)}</span>
                 </div>
               </div>
+
+              {calculations.earlyReturn.credit > 0 && (
+                <div style={{ marginTop: "15px", paddingTop: "15px", borderTop: "1px solid rgba(255,255,255,.1)" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "6px" }}>
+                    <span>Early Return Credit ({calculations.earlyReturn.unusedDays} unused day{calculations.earlyReturn.unusedDays !== 1 ? "s" : ""}, 50%)</span>
+                    <span style={{ color: T.green }}>-{fmt(calculations.earlyReturn.credit)}</span>
+                  </div>
+                  <div style={{ fontSize: "12px", color: T.textSec }}>
+                    {calculations.earlyReturn.credit >= calculations.totalExtraCharges
+                      ? `The credit covers all extra charges. ${fmt(calculations.earlyReturn.credit - calculations.totalExtraCharges)} goes back to the customer with the deposit.`
+                      : `Extra charges after the credit: ${fmt(calculations.totalExtraCharges - calculations.earlyReturn.credit)}`}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         );
@@ -509,8 +727,11 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
     if (currentStep === 1) {
       return formData.fuelLevel && formData.odometer;
     }
+    if (currentStep === 2) {
+      return !chargeGateClosed;
+    }
     if (currentStep === 3) {
-      return formData.inspectorName.trim();
+      return formData.inspectorName.trim() && !chargeGateClosed;
     }
     return true;
   };
@@ -594,6 +815,13 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
         </div>
         
         {/* Footer */}
+        {chargeGateClosed && currentStep >= 2 && (
+          <div style={{ padding: "8px 24px", color: "#f59e0b", fontSize: "12px", borderTop: "1px solid rgba(255,255,255,.1)" }}>
+            {chargeBlockers.length > 0
+              ? "Correct the odometer reading before continuing."
+              : "Confirm the odometer check on the Charges Summary step to continue."}
+          </div>
+        )}
         <div style={{
           padding: "16px 24px",
           borderTop: "1px solid rgba(255,255,255,.1)",

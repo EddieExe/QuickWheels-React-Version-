@@ -1,14 +1,12 @@
-import { useState, useEffect, useRef } from "react";
+import { useRef, useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   updateProfile,
   updatePassword,
-  deleteUser,
   reauthenticateWithCredential,
   EmailAuthProvider,
 } from "firebase/auth";
 import { db } from "../firebase";
-import jsPDF from "jspdf";
 import {
   collection,
   query,
@@ -17,7 +15,6 @@ import {
   updateDoc,
   setDoc,
   getDoc,
-  runTransaction,
   onSnapshot,
   getDocs,
 } from "firebase/firestore";
@@ -25,76 +22,34 @@ import { useAuth } from "../context/AuthContext";
 import "../styles/profile.css";
 import { useLocation } from "react-router-dom";
 import validateEmail from "../utils/emailValidator";
-import {
-  sendApprovalEmail,
-  sendAutoConfirmEmail,
-  sendCancellationEmail,
-} from "../utils/emailService";
+import { sendCancellationEmail } from "../utils/emailService";
 import { useCurrency } from "../context/CurrencyContext";
 import ReviewModal from "../components/ReviewModal";
 import ProfileImageUpload from "../components/ProfileImageUpload";
+import InspectionReportViewer from "../components/shared/InspectionReportViewer";
+import PayOnlineButton from "../components/shared/PayOnlineButton";
+import PaymentDetailsForm from "../components/shared/PaymentDetailsForm";
+import RazorpayConnectCard from "../components/shared/RazorpayConnectCard";
+import PaymentReceipts from "../components/shared/PaymentReceipts";
+import NotificationsInbox from "../components/notifications/NotificationsInbox";
+import { focusBookingSoon } from "../utils/focusBooking";
+import { callFunction, errorText } from "../utils/callFunction";
+import RouteToDealerButton from "../components/shared/RouteToDealerButton";
 import EmergencyContactModal from "../components/EmergencyContactModal";
 import { validatePhone, formatPhone } from "../utils/phoneValidator";
 import { getEmergencyContact } from "../utils/emergencyService";
 import {
   startStatusScheduler,
-  stopStatusScheduler,
 } from "../services/statusScheduler";
 import TwoFactorSetup from "../components/TwoFactorSetup";
-import { createPaymentRecord } from "../utils/paymentLedger";
+import { FLOW_STEPS, toProfileStatusEntry, normalizeBookingStatus, hasOutstandingBalance } from "../utils/bookingFlow";
 import ColorSpots from "../components/ColorSpots";
+import { downloadBookingReceipt as downloadReceipt } from "../utils/receiptPdf";
 
 /* ─────────────────────────────────────────────
    Helpers
 ───────────────────────────────────────────── */
-function downloadReceipt(booking) {
-  const doc = new jsPDF();
-  doc.setFillColor(4, 0, 255);
-  doc.rect(0, 0, 210, 30, "F");
-  doc.setTextColor(255, 255, 255);
-  doc.setFontSize(20);
-  doc.setFont("helvetica", "bold");
-  doc.text("QuickWheels", 20, 18);
-  doc.setFontSize(10);
-  doc.text("Car Rental Receipt", 150, 18);
-  doc.setTextColor(0, 0, 0);
-  doc.setFontSize(12);
-  doc.setFont("helvetica", "bold");
-  doc.text(`Booking ID: ${booking.bookingId}`, 20, 45);
-  doc.text(`Date: ${booking.date}`, 20, 55);
-  doc.setDrawColor(4, 0, 255);
-  doc.line(20, 62, 190, 62);
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(11);
-  doc.text("Vehicle:", 20, 75);
-  doc.setFont("helvetica", "bold");
-  doc.text(booking.carModel, 80, 75);
-  doc.setFont("helvetica", "normal");
-  doc.text("Pickup Location:", 20, 88);
-  doc.setFont("helvetica", "bold");
-  doc.text(booking.pickup, 80, 88);
-  doc.setFont("helvetica", "normal");
-  doc.text("Drop-off Location:", 20, 101);
-  doc.setFont("helvetica", "bold");
-  doc.text(booking.dropoff, 80, 101);
-  doc.setFont("helvetica", "normal");
-  doc.text("Duration:", 20, 114);
-  doc.setFont("helvetica", "bold");
-  doc.text(`${booking.days} days`, 80, 114);
-  doc.setDrawColor(200, 200, 200);
-  doc.line(20, 125, 190, 125);
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(13);
-  doc.text("Total Amount:", 20, 140);
-  doc.setTextColor(4, 0, 255);
-  doc.text(`${booking.currencySymbol || "$"}${booking.total} ${booking.currency || "USD"}`, 80, 140);
-  doc.setTextColor(150, 150, 150);
-  doc.setFontSize(9);
-  doc.setFont("helvetica", "normal");
-  doc.text("Thank you for choosing QuickWheels!", 20, 270);
-  doc.text("For support: quickwheels.support@gmail.com", 20, 278);
-  doc.save(`QuickWheels-Receipt-${booking.bookingId}.pdf`);
-}
+// (receipt PDF now comes from src/utils/receiptPdf.js)
 
 function EyeIcon({ show }) {
   return show ? (
@@ -184,7 +139,22 @@ function BookingCard({ booking, onCancelClick, onWriteReview }) {
   const [noteExpanded, setNoteExpanded] = useState(false);
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   const [showReviewModal, setShowReviewModal] = useState(false);
+  const [showReport, setShowReport] = useState(false);
+  const hasReportData = !!(booking.pickupInspected || booking.returnInspected);
   const canReview = booking.status === "completed" && !booking.reviewed;
+  // The customer's own submitted review (stored in Firestore "reviews", id = booking id).
+  const [myReview, setMyReview] = useState(null);
+  useEffect(() => {
+    if (!booking.reviewed) {
+      setMyReview(null);
+      return;
+    }
+    let off = false;
+    getDoc(doc(db, "reviews", booking.id))
+      .then((s) => { if (!off && s.exists()) setMyReview(s.data()); })
+      .catch((e) => console.error("Could not load your review:", e));
+    return () => { off = true; };
+  }, [booking.reviewed, booking.id]);
 
   useEffect(() => {
     function checkCancellation() {
@@ -206,6 +176,9 @@ function BookingCard({ booking, onCancelClick, onWriteReview }) {
   }, [booking]);
 
   const statusMap = {
+    // Stages added by the sequential pickup/return workflow come from
+    // bookingFlow.js; the entries below still win where Profile has its own look.
+    ...Object.fromEntries(FLOW_STEPS.map((k) => [k, toProfileStatusEntry(k)])),
   pending_approval: { 
     label: "Pending Approval", color: "#a855f7", bg: "rgba(168,85,247,0.1)", border: "rgba(168,85,247,0.25)", 
     icon: (color) => (
@@ -219,13 +192,13 @@ function BookingCard({ booking, onCancelClick, onWriteReview }) {
     )
   },
   upcoming_trip: { 
-    label: "Upcoming Trip", color: "#a855f7", bg: "rgba(14,165,233,0.1)", border: "rgba(14,165,233,0.25)", 
+    label: "Upcoming", color: "#a855f7", bg: "rgba(14,165,233,0.1)", border: "rgba(14,165,233,0.25)", 
     icon: (color) => (
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
     )
   },
   pickup_awaited: { 
-    label: "Pickup Awaited", color: "#f59e0b", bg: "rgba(245,158,11,0.1)", border: "rgba(245,158,11,0.25)", 
+    label: "Waiting for Pickup", color: "#f59e0b", bg: "rgba(245,158,11,0.1)", border: "rgba(245,158,11,0.25)", 
     icon: (color) => (
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
     )
@@ -237,7 +210,7 @@ function BookingCard({ booking, onCancelClick, onWriteReview }) {
     )
   },
   return_pending: { 
-    label: "Return Pending", color: "#f59e0b", bg: "rgba(245,158,11,0.1)", border: "rgba(245,158,11,0.25)", 
+    label: "Return Due", color: "#f59e0b", bg: "rgba(245,158,11,0.1)", border: "rgba(245,158,11,0.25)", 
     icon: (color) => (
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
     )
@@ -261,7 +234,7 @@ function BookingCard({ booking, onCancelClick, onWriteReview }) {
     )
   },
   cancelled_admin: { 
-    label: "Cancelled by Admin", color: "#ef4444", bg: "rgba(239,68,68,0.1)", border: "rgba(239,68,68,0.25)", 
+    label: "Cancelled by QuickWheels", color: "#ef4444", bg: "rgba(239,68,68,0.1)", border: "rgba(239,68,68,0.25)", 
     icon: (color) => (
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/><line x1="10" y1="15" x2="14" y2="19"/><line x1="14" y1="15" x2="10" y2="19"/></svg>
     )
@@ -300,7 +273,20 @@ function BookingCard({ booking, onCancelClick, onWriteReview }) {
       return "cancelled";
     }
     if (b.status === "rejected") return "rejected";
-    return b.status;
+    // FIX: statusMap has no entry for "active" — the legacy status
+    // DealerDashboard.jsx's pickup-inspection flow writes directly to the
+    // booking (see that file's handleStartPickupVerification/inspection
+    // flow), as opposed to the canonical "ongoing_trip" status the
+    // scheduler/statusTransitions.js system uses for the same concept.
+    // Without this, statusMap[effKey] below was undefined for an active
+    // trip and silently fell back to statusMap.confirmed, so a customer
+    // whose trip was actually in progress saw "Confirmed" instead —
+    // looked like the page wasn't updating, but it was; the label lookup
+    // just had no entry for "active" and defaulted to the wrong one.
+    // Now resolved by normalizeBookingStatus(), which derives the true stage
+    // (pickup inspected / ongoing / return inspected) from the booking's flags
+    // instead of collapsing every legacy "active" into "ongoing_trip".
+    return normalizeBookingStatus(b);
   }
 
   const effKey = getEffKey(booking);
@@ -313,7 +299,7 @@ function BookingCard({ booking, onCancelClick, onWriteReview }) {
   const accentColor = st.color;
 
   return (
-    <div style={{ position: "relative", marginBottom: "12px", background: "rgba(255,255,255,0.025)", borderRadius: "16px", border: "1px solid rgba(255,255,255,0.06)", borderLeft: `3px solid ${accentColor}`, overflow: "hidden", transition: "all 0.22s ease" }}
+    <div id={`bk-${booking.id}`} style={{ position: "relative", marginBottom: "12px", background: "rgba(255,255,255,0.025)", borderRadius: "16px", border: "1px solid rgba(255,255,255,0.06)", borderLeft: `3px solid ${accentColor}`, overflow: "hidden", transition: "all 0.22s ease" }}
       onMouseEnter={e => { e.currentTarget.style.background = "rgba(255,255,255,0.048)"; e.currentTarget.style.transform = "translateY(-2px)"; e.currentTarget.style.boxShadow = `0 10px 28px rgba(0,0,0,0.28), 0 0 0 1px ${accentColor}18`; }}
       onMouseLeave={e => { e.currentTarget.style.background = "rgba(255,255,255,0.025)"; e.currentTarget.style.transform = "translateY(0)"; e.currentTarget.style.boxShadow = "none"; }}>
       <div style={{ position: "absolute", inset: 0, pointerEvents: "none", background: `radial-gradient(ellipse at top right, ${accentColor}08 0%, transparent 60%)` }} />
@@ -324,14 +310,16 @@ function BookingCard({ booking, onCancelClick, onWriteReview }) {
             <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "3px", flexWrap: "wrap" }}>
               <h3 style={{ margin: 0, color: "#fff", fontSize: "15px", fontWeight: "800" }}>{booking.carModel}</h3>
               <span style={{ padding: "2px 9px", borderRadius: "20px", fontSize: "9px", fontWeight: "800", textTransform: "uppercase", letterSpacing: "0.06em", color: st.color, background: st.bg, border: `1px solid ${st.border}` }}>
-                {st.icon} {st.label}
+                {typeof st.icon === "function" ? st.icon() : st.icon} {st.label}
               </span>
             </div>
             <p style={{ margin: 0, color: "rgba(255,255,255,0.22)", fontSize: "10px", fontFamily: "monospace" }}>#{booking.bookingId}</p>
           </div>
           <div style={{ textAlign: "right", flexShrink: 0 }}>
-            <p style={{ margin: 0, fontSize: "18px", fontWeight: "800", color: accentColor, lineHeight: 1 }}>{booking.currencySymbol || "$"}{booking.total?.toLocaleString()}</p>
-            <p style={{ margin: "2px 0 0", fontSize: "8px", color: "rgba(255,255,255,0.22)", fontWeight: "700", letterSpacing: "0.08em" }}>TOTAL · {booking.currency || "USD"}</p>
+            <p style={{ margin: 0, fontSize: "18px", fontWeight: "800", color: accentColor, lineHeight: 1 }}>{booking.currencySymbol || "$"}{(booking.finalAmount ?? booking.totalDisplayed ?? booking.total)?.toLocaleString()}</p>
+            <p style={{ margin: "2px 0 0", fontSize: "8px", color: "rgba(255,255,255,0.22)", fontWeight: "700", letterSpacing: "0.08em" }}>
+              {booking.extraCharges?.total > 0 ? "FINAL TOTAL" : "TOTAL"} · {booking.currency || "USD"}
+            </p>
           </div>
         </div>
         {/* Route */}
@@ -361,13 +349,42 @@ function BookingCard({ booking, onCancelClick, onWriteReview }) {
             ))}
           </div>
         )}
+        {/* Extra charges from return inspection — now visible directly on
+            the card, not just buried inside the downloaded PDF. Written by
+            ReturnVerificationModal.jsx's handleReleaseDeposit once a return
+            is verified. */}
+        {booking.extraCharges?.total > 0 && (
+          <div style={{ padding: "10px 14px", marginBottom: "10px", borderRadius: "10px", background: "rgba(245,158,11,0.06)", border: "1px solid rgba(245,158,11,0.2)" }}>
+            <p style={{ margin: "0 0 6px", fontWeight: "800", fontSize: "10px", letterSpacing: "0.06em", color: "#f59e0b", textTransform: "uppercase" }}>
+              ⚠️ Extra Charges Applied — {booking.currencySymbol || "$"}{booking.extraCharges.total.toLocaleString()}
+            </p>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "5px", marginBottom: hasOutstandingBalance(booking) ? "6px" : 0 }}>
+              {[
+                ["Extra Mileage", booking.extraCharges.mileage],
+                ["Fuel Refill", booking.extraCharges.fuel],
+                ["Damage", booking.extraCharges.damages],
+                ["Cleaning", booking.extraCharges.cleaning],
+                ["Late Return", booking.extraCharges.lateReturn], ["Extension", booking.extraCharges.extension],
+              ].filter(([, amt]) => amt > 0).map(([label, amt]) => (
+                <span key={label} style={{ padding: "2px 9px", borderRadius: "20px", fontSize: "10px", fontWeight: "600", color: "#f59e0b", background: "rgba(245,158,11,0.1)", border: "1px solid rgba(245,158,11,0.2)" }}>
+                  {label}: {booking.currencySymbol || "$"}{amt.toFixed(2)}
+                </span>
+              ))}
+            </div>
+            {hasOutstandingBalance(booking) && (
+              <p style={{ margin: 0, fontSize: "11px", color: "#ef4444", fontWeight: "700" }}>
+                Balance still owed: {booking.currencySymbol || "$"}{booking.remainingBalanceDue.toLocaleString()} (exceeded security deposit)
+              </p>
+            )}
+          </div>
+        )}
         {booking.status === "pending_approval" && <PendingApprovalNotice booking={booking} />}
         {showAdminMessage && (
           <div style={{ padding: "10px 14px", marginBottom: "10px", borderRadius: "10px", background: booking.status === "on_hold" ? "rgba(245,158,11,0.06)" : "rgba(239,68,68,0.06)", border: `1px solid ${booking.status === "on_hold" ? "rgba(245,158,11,0.2)" : "rgba(239,68,68,0.2)"}` }}>
             <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "6px" }}>
               <span style={{ fontSize: "12px" }}>{booking.status === "on_hold" ? "⏸" : isCancelledByDealer ? "🚫" : isRejected ? "❌" : "🔴"}</span>
               <span style={{ fontWeight: "800", fontSize: "11px", letterSpacing: "0.05em", color: booking.status === "on_hold" ? "#f59e0b" : "#ef4444", textTransform: "uppercase" }}>
-                {booking.status === "on_hold" ? "On Hold" : isCancelledByDealer ? "Cancelled by Dealer" : isRejected ? "Rejected" : "Cancelled by Admin"}
+                {booking.status === "on_hold" ? "On Hold" : isCancelledByDealer ? "Cancelled by Dealer" : isRejected ? "Rejected" : "Cancelled by QuickWheels"}
               </span>
             </div>
             <p style={{ margin: 0, fontSize: "11px", lineHeight: "1.6", color: "rgba(255,255,255,0.5)" }}>
@@ -378,7 +395,7 @@ function BookingCard({ booking, onCancelClick, onWriteReview }) {
         )}
         {/* Bottom row */}
         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", paddingTop: "4px" }}>
-          {["confirmed","completed","pending_approval","upcoming_trip","pickup_awaited","ongoing_trip","return_pending"].includes(booking.status) && (
+          {["confirmed","completed","pending_approval","upcoming_trip","pickup_awaited","ongoing_trip","return_pending","active","picked_up","pickup_inspected","pickup_verified","driver_arrived","return_inspected","extra_charges"].includes(booking.status) && (
             <button onClick={() => downloadReceipt(booking)} className="Documents-btn" style={{ transform: "scale(0.88)", transformOrigin: "left center" }}>
               <span className="folderContainer">
                 <svg className="fileBack" width="146" height="113" viewBox="0 0 146 113" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M0 4C0 1.79086 1.79086 0 4 0H50.3802C51.8285 0 53.2056 0.627965 54.1553 1.72142L64.3303 13.4371C65.2799 14.5306 66.657 15.1585 68.1053 15.1585H141.509C143.718 15.1585 145.509 16.9494 145.509 19.1585V109C145.509 111.209 143.718 113 141.509 113H3.99999C1.79085 113 0 111.209 0 109V4Z" fill="url(#paint0_linear_117_4)"></path><defs><linearGradient id="paint0_linear_117_4" x1="0" y1="0" x2="72.93" y2="95.4804" gradientUnits="userSpaceOnUse"><stop stopColor="#8F88C2"></stop><stop offset="1" stopColor="#5C52A2"></stop></linearGradient></defs></svg>
@@ -388,16 +405,30 @@ function BookingCard({ booking, onCancelClick, onWriteReview }) {
               <p className="download_text" style={{ color: "#a855f7", fontSize: "11px" }}>Receipt</p>
             </button>
           )}
-          {["ongoing_trip","pickup_awaited","return_pending"].includes(booking.status) && (
+          {["confirmed","dealer_confirmed","upcoming_trip","pickup_awaited"].includes(booking.status) && (
+            <RouteToDealerButton bookingId={booking.id} dealerId={booking.dealerId} compact />
+          )}
+          {["ongoing_trip","return_pending","active","picked_up","pickup_inspected","pickup_verified","driver_arrived","return_inspected","extra_charges"].includes(booking.status) && (
             <button onClick={() => navigate(`/trip-dashboard/${booking.id}`)} style={{ padding: "6px 12px", borderRadius: "8px", cursor: "pointer", background: "rgba(168,85,247,0.08)", border: "1px solid rgba(168,85,247,0.25)", color: "#a855f7", fontSize: "11px", fontWeight: "700", fontFamily: "inherit" }}>🚗 Dashboard</button>
+          )}
+          <PayOnlineButton booking={booking} compact />
+          <PayOnlineButton booking={booking} kind="deposit" compact />
+          <PaymentReceipts bookingId={booking.id} role="customer" uid={booking.userId} />
+          {hasReportData && (
+            <button onClick={() => setShowReport(true)} style={{ padding: "6px 12px", borderRadius: "8px", cursor: "pointer", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.15)", color: "#fff", fontSize: "11px", fontWeight: "700", fontFamily: "inherit" }}>📋 Report</button>
           )}
           {canReview && (
             <button onClick={() => setShowReviewModal(true)} style={{ padding: "6px 12px", borderRadius: "8px", cursor: "pointer", background: "rgba(251,191,36,0.08)", border: "1px solid rgba(251,191,36,0.25)", color: "#fbbf24", fontSize: "11px", fontWeight: "700", fontFamily: "inherit", display: "flex", alignItems: "center", gap: "5px" }}>
               <span>⭐</span> Review
             </button>
           )}
+          {booking.reviewed && (
+            <span style={{ padding: "6px 12px", borderRadius: "8px", background: "rgba(251,191,36,0.08)", border: "1px solid rgba(251,191,36,0.25)", color: "#fbbf24", fontSize: "11px", fontWeight: "700", letterSpacing: "0.5px" }}>
+              {myReview ? `${"★".repeat(myReview.rating)}${"☆".repeat(5 - myReview.rating)} Your review` : "⭐ Reviewed"}
+            </span>
+          )}
           <div style={{ flex: 1 }} />
-          {!["cancelled","completed","on_hold","no_show","rejected","ongoing_trip","return_pending"].includes(booking.status) && (
+          {["pending_approval","dealer_confirmed","confirmed","upcoming_trip","pickup_awaited"].includes(booking.status) && (
             canCancel ? (!showCancelConfirm ? (
               <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "3px" }}>
                 <button onClick={() => setShowCancelConfirm(true)} style={{ padding: "6px 12px", borderRadius: "8px", cursor: "pointer", background: "rgba(239,68,68,0.06)", border: "1px solid rgba(239,68,68,0.22)", color: "#ef4444", fontSize: "11px", fontWeight: "700", fontFamily: "inherit" }}>Cancel</button>
@@ -414,7 +445,13 @@ function BookingCard({ booking, onCancelClick, onWriteReview }) {
             )
           )}
         </div>
+        {myReview?.comment && (
+          <div style={{ margin: "10px 0 0", padding: "8px 12px", borderRadius: "8px", background: "rgba(251,191,36,0.05)", border: "1px solid rgba(251,191,36,0.15)", fontSize: "12px", color: "rgba(255,255,255,0.6)", wordBreak: "break-word" }}>
+            “{myReview.comment}”
+          </div>
+        )}
       </div>
+      {showReport && <InspectionReportViewer booking={booking} viewerRole="customer" onClose={() => setShowReport(false)} />}
       {showReviewModal && <ReviewModal booking={booking} onClose={() => setShowReviewModal(false)} onReviewSubmitted={() => { setShowReviewModal(false); onWriteReview && onWriteReview(); }} />}
     </div>
   );
@@ -464,6 +501,11 @@ function NavIcon({ id }) {
         <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /><polyline points="9 22 9 12 15 12 15 22" />
       </svg>
     ),
+    payment: (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="2" y="5" width="20" height="14" rx="2" /><line x1="2" y1="10" x2="22" y2="10" />
+      </svg>
+    ),
     danger: (
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
         <circle cx="12" cy="12" r="3" /><path d="M19.07 4.93a10 10 0 0 1 0 14.14M4.93 4.93a10 10 0 0 0 0 14.14" />
@@ -487,6 +529,12 @@ function Profile() {
   const [error, setError] = useState("");
   const [bookingHistory, setBookingHistory] = useState([]);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deletePlan, setDeletePlan] = useState(null); // what deleting would do (server "dry run")
+  const [deleteText, setDeleteText] = useState("");
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportMsg, setExportMsg] = useState("");
   const [cancelModalBooking, setCancelModalBooking] = useState(null);
   const [cancelReason, setCancelReason] = useState("");
   const [cancelLoading, setCancelLoading] = useState(false);
@@ -498,7 +546,6 @@ function Profile() {
   const [showEmergencyModal, setShowEmergencyModal] = useState(false);
   const [emergencyContact, setEmergencyContact] = useState(null);
   const [showAvatarUpload, setShowAvatarUpload] = useState(false);
-  const fileInputRef = useRef(null);
 
   const [personalData, setPersonalData] = useState({
     displayName: user?.displayName || "",
@@ -548,9 +595,41 @@ function Profile() {
     loadEmergencyContact();
   }, [user]);
 
+  // Intentionally run once on mount only — reads the initial nav state
+  // (e.g. navigate("/profile", { state: { tab: "bookings" } })) to pick
+  // the starting tab. Re-running on every location change isn't desired
+  // here (would fight the user's own tab clicks afterward).
   useEffect(() => {
     if (location.state?.tab) setActiveTab(location.state.tab);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // A link such as /profile?tab=bookings (from an alert or a bell item) opens that tab, also when the page is already open.
+  useEffect(() => {
+    const tab = new URLSearchParams(location.search).get("tab");
+    if (tab && ["personal", "password", "security", "notifications", "payment", "bookings", "emergency", "contact", "danger"].includes(tab)) {
+      setActiveTab(tab);
+      setMessage("");
+      setError("");
+      const bookingId = new URLSearchParams(location.search).get("booking");
+      if (tab === "bookings" && bookingId) return focusBookingSoon(bookingId); // scroll to that booking
+    }
+    return undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.search]);
+
+  // FIX: personalData.preferredCurrency was only ever set once from
+  // localStorage at mount, so it could go stale — CurrencyContext resolves
+  // the REAL preference asynchronously (profile → localStorage → browser
+  // guess, in that order) and can end up different from whatever was in
+  // localStorage at the moment this component first rendered. Keep the
+  // dropdown's displayed value in sync with the actual context value
+  // instead of a one-time snapshot.
+  useEffect(() => {
+    setPersonalData((prev) =>
+      prev.preferredCurrency === currency ? prev : { ...prev, preferredCurrency: currency }
+    );
+  }, [currency]);
 
   useEffect(() => {
     if (!user) return;
@@ -558,40 +637,12 @@ function Profile() {
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const bookings = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
       bookings.sort((a, b) => (b.createdAt?.toDate ? b.createdAt.toDate() : new Date(b.createdAt || 0)) - (a.createdAt?.toDate ? a.createdAt.toDate() : new Date(a.createdAt || 0)));
-      const now = new Date();
-      const updatePromises = [];
-      for (const booking of bookings) {
-        if (booking.status !== "pending_approval" || !booking.approvalDeadline) continue;
-        const deadline = booking.approvalDeadline?.toDate ? booking.approvalDeadline.toDate() : new Date(booking.approvalDeadline);
-        if (now >= deadline) {
-          updatePromises.push(
-            runTransaction(db, async (tx) => {
-              const ref = doc(db, "bookings", booking.id);
-              const snap = await tx.get(ref);
-              // If a dealer/admin already actioned this booking (or another
-              // tab already auto-confirmed it) since we last read it, back off
-              // instead of silently overwriting their decision.
-              if (!snap.exists() || snap.data().status !== "pending_approval") {
-                return { applied: false };
-              }
-              tx.update(ref, { status: "confirmed", autoConfirmedAt: new Date() });
-              return { applied: true };
-            })
-              .then((result) => {
-                if (!result.applied) return;
-                booking.status = "confirmed";
-                createPaymentRecord(booking).catch(err => console.error(err));
-                return sendAutoConfirmEmail({ name: booking.userName || booking.userEmail, email: booking.userEmail, carModel: booking.carModel, pickup: booking.pickup, dropoff: booking.dropoff, days: booking.days, tripType: booking.tripType || "One Way", carTotal: booking.carTotal || booking.total, addonsTotal: booking.addonsTotal || 0, total: booking.total, bookingId: booking.bookingId, addons: booking.addons || [] });
-              })
-              .catch(err => console.error("Auto-confirm failed:", err))
-          );
-        }
-      }
-      Promise.all(updatePromises).then(() => {
-        const upd = [...bookings];
-        upd.sort((a, b) => (b.createdAt?.toDate ? b.createdAt.toDate() : new Date(b.createdAt || 0)) - (a.createdAt?.toDate ? a.createdAt.toDate() : new Date(a.createdAt || 0)));
-        setBookingHistory(upd);
-      }).catch(() => setBookingHistory(bookings));
+      // The 60-minute auto-confirm of dealer-pending bookings used to run
+      // HERE, in the customer's browser, which let a customer confirm their own
+      // booking early. It now runs only in the backend statusScheduler Cloud
+      // Function (Admin SDK, every 15 minutes), and the Firestore rules reject a
+      // customer moving a booking to "confirmed".
+      setBookingHistory(bookings);
     }, err => console.error("Error fetching bookings:", err));
     return () => unsubscribe();
   }, [user]);
@@ -604,7 +655,7 @@ function Profile() {
   }, [message, error]);
 
   function validateName(name) {
-    if (!/^[a-zA-Z\s'\-]+$/.test(name)) return "Name can only contain letters, apostrophes and hyphens.";
+    if (!/^[a-zA-Z\s'-]+$/.test(name)) return "Name can only contain letters, apostrophes and hyphens.";
     if (name.trim().split(/\s+/).length > 3) return "Name can have a maximum of 3 words.";
     return null;
   }
@@ -613,7 +664,7 @@ function Profile() {
     if (!/[A-Z]/.test(password)) return "Must contain an uppercase letter.";
     if (!/[a-z]/.test(password)) return "Must contain a lowercase letter.";
     if (!/[0-9]/.test(password)) return "Must contain a number.";
-    if (!/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]/.test(password)) return "Must contain a special character.";
+    if (!/[!@#$%^&*()_+=[\]{};':"\\|,.<>/?-]/.test(password)) return "Must contain a special character.";
     return null;
   }
   function getPasswordStrength(password) {
@@ -623,7 +674,7 @@ function Profile() {
     if (/[A-Z]/.test(password)) score++;
     if (/[a-z]/.test(password)) score++;
     if (/[0-9]/.test(password)) score++;
-    if (/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]/.test(password)) score++;
+    if (/[!@#$%^&*()_+=[\]{};':"\\|,.<>/?-]/.test(password)) score++;
     if (score <= 2) return { label: "Weak", color: "#ff4d4d", width: "33%" };
     if (score <= 3) return { label: "Fair", color: "#ffa500", width: "60%" };
     if (score === 4) return { label: "Good", color: "#a855f7", width: "80%" };
@@ -649,7 +700,7 @@ function Profile() {
       localStorage.setItem("preferredCurrency", personalData.preferredCurrency);
       localStorage.setItem("preferredLanguage", personalData.preferredLanguage);
       setMessage("Profile updated successfully!");
-    } catch (err) { setError("Failed to update profile."); }
+    } catch (err) { console.error(err); setError("Failed to update profile."); }
   }
 
   async function handleChangePassword(e) {
@@ -672,18 +723,96 @@ function Profile() {
     }
   }
 
-  async function handleDeleteConfirmed() {
+  // Deleting an account is done by the server: it removes the personal data, keeps the business records without your name, and then
+  // deletes the sign-in. First it is asked what WOULD happen (a "dry run") so the person sees it before confirming.
+  async function startDelete() {
+    setShowDeleteConfirm(true);
+    setDeletePlan(null);
+    setDeleteError("");
+    setDeleteText("");
     try {
-      localStorage.removeItem(`phone_${user.uid}`);
-      localStorage.removeItem("bookingHistory");
-      await deleteUser(user);
-      await logout();
-      navigate("/");
+      setDeletePlan(await callFunction("deleteMyAccount", { dryRun: true }));
     } catch (err) {
-      setShowDeleteConfirm(false);
-      setError("Please sign out and sign in again before deleting account.");
+      setDeleteError(errorText(err));
     }
   }
+
+  async function handleDeleteConfirmed() {
+    setDeleteBusy(true);
+    setDeleteError("");
+    try {
+      await callFunction("deleteMyAccount", { confirm: "DELETE" });
+      localStorage.removeItem(`phone_${user.uid}`);
+      localStorage.removeItem("bookingHistory");
+      try { await logout(); } catch { /* the account is already gone: the session ends by itself */ }
+      navigate("/");
+    } catch (err) {
+      console.error(err);
+      setDeleteError(errorText(err));
+      setDeleteBusy(false);
+    }
+  }
+
+  // saves a JSON object as a file in the browser
+  function saveJsonFile(data) {
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `QuickWheels-my-data-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // "Download now": the file is made and saved in the browser straight away
+  async function handleDownloadNow() {
+    setExportBusy(true);
+    setExportMsg("");
+    try {
+      saveJsonFile(await callFunction("exportMyData"));
+      setExportMsg("Your data file was downloaded.");
+    } catch (err) {
+      setExportMsg(errorText(err));
+    }
+    setExportBusy(false);
+  }
+
+  // "Email me my data": the server saves the file privately and EMAILS a link to the account's own address
+  async function handleExportData() {
+    setExportBusy(true);
+    setExportMsg("");
+    try {
+      const r = await callFunction("requestDataExport");
+      setExportMsg(`We sent a download link to ${r.to}. It works for 7 days and only while you are signed in to this account. Check your spam folder if it does not arrive within a few minutes.`);
+    } catch (err) {
+      setExportMsg(errorText(err));
+    }
+    setExportBusy(false);
+  }
+
+  // The link in that email opens /profile?tab=danger&export=ID : this page then asks the server for the file (same account only) and saves it
+  const exportHandled = useRef("");
+  useEffect(() => {
+    const id = new URLSearchParams(location.search).get("export");
+    if (!id || !user || exportHandled.current === id) return;
+    exportHandled.current = id;
+    setActiveTab("danger");
+    setExportBusy(true);
+    setExportMsg("");
+    (async () => {
+      try {
+        saveJsonFile(await callFunction("getDataExport", { id }));
+        setExportMsg("Your data file was downloaded.");
+      } catch (err) {
+        setExportMsg(errorText(err));
+      }
+      setExportBusy(false);
+      navigate("/profile?tab=danger", { replace: true }); // the link is used once per visit
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.search, user]);
 
   function handleCancelClick(booking) {
     setCancelModalBooking(booking);
@@ -698,7 +827,12 @@ function Profile() {
       if (!bookingDoc) { setError("Booking not found."); return; }
       const bookingData = bookingDoc.data();
       await updateDoc(doc(db, "bookings", bookingDoc.id), { status: "cancelled", cancelledBy: "user", cancelledAt: new Date(), cancelReasonByUser: reason });
-      await sendCancellationEmail({ name: bookingData.userName || bookingData.userEmail, email: bookingData.userEmail, carModel: bookingData.carModel, pickup: bookingData.pickup, dropoff: bookingData.dropoff, days: bookingData.days, total: bookingData.total, bookingId: bookingData.bookingId, reason: "You cancelled this booking. No charges have been made.", currency: bookingData.currency || "USD", currencySymbol: bookingData.currencySymbol || "$" });
+      // FIX: was sending bookingData.total (raw USD) alongside the real
+      // currency/currencySymbol — same mismatch as the auto-confirm email
+      // above. totalDisplayed is already the correct converted amount
+      // captured at booking time.
+      const cancelRate = bookingData.exchangeRateAtBooking || 1;
+      await sendCancellationEmail({ name: bookingData.userName || bookingData.userEmail, email: bookingData.userEmail, carModel: bookingData.carModel, pickup: bookingData.pickup, dropoff: bookingData.dropoff, days: bookingData.days, total: bookingData.totalDisplayed ?? (bookingData.total || 0) * cancelRate, bookingId: bookingData.bookingId, reason: "You cancelled this booking. No charges have been made.", currency: bookingData.currency || "USD", currencySymbol: bookingData.currencySymbol || "$" });
       setMessage("Booking cancelled. Confirmation email sent.");
     } catch (err) { console.error(err); setError("Failed to cancel booking. Try again."); }
   }
@@ -708,6 +842,8 @@ function Profile() {
   { id: "personal", label: "Personal Details", section: "Account" },
   { id: "password", label: "Change Password", section: null },
   { id: "security", label: "Security", section: null },
+  { id: "notifications", label: "Notifications", section: null },
+  ...((isDealer && dealerStatus === "approved") || isAdmin ? [{ id: "payment", label: "Payment Details", section: null }] : []),
   { id: "bookings", label: "Booking History", section: "Activity" },
   { id: "emergency", label: "Emergency", section: null },
   { id: "contact", label: "Contact Us", section: "Support" },
@@ -1158,10 +1294,16 @@ function Profile() {
                         changeCurrency(e.target.value);
                       }}
                     >
-                      <option value="USD" style={{ background: "#0c0c16" }}>$ USD — US Dollar</option>
-                      <option value="INR" style={{ background: "#0c0c16" }}>₹ INR — Indian Rupee</option>
-                      <option value="EUR" style={{ background: "#0c0c16" }}>€ EUR — Euro</option>
-                      <option value="GBP" style={{ background: "#0c0c16" }}>£ GBP — British Pound</option>
+                      {/* FIX: was a hardcoded 4-currency list (USD/INR/EUR/GBP)
+                          that silently left out CAD/AUD/JPY/AED even though
+                          CurrencyContext fully supports all 8. Driven from
+                          getAvailableCurrencies() now so this can never fall
+                          out of sync with what the rest of the app supports. */}
+                      {getAvailableCurrencies().map(({ code, symbol, name }) => (
+                        <option key={code} value={code} style={{ background: "#0c0c16" }}>
+                          {symbol} {code} — {name}
+                        </option>
+                      ))}
                     </select>
                     <label htmlFor="pf-currency">
                       <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#a855f7" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" style={{ marginRight: "5px" }}>
@@ -1425,6 +1567,8 @@ function Profile() {
             )}
 
             {/* ── BOOKINGS ── */}
+            {activeTab === "notifications" && <NotificationsInbox />}
+
             {activeTab === "bookings" && (
               <div>
                 <div className="prf-section-header" style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between" }}>
@@ -1456,7 +1600,7 @@ function Profile() {
                       <div style={{ display: "flex", justifyContent: "center", marginBottom: "16px" }}>
                         <svg 
                           xmlns="http://www.w3.org/2000/svg" 
-                          width="4x4" 
+                          width="44" 
                           height="44" 
                           viewBox="0 0 24 24" 
                           fill="none" 
@@ -1485,7 +1629,7 @@ function Profile() {
                         <button onClick={() => setBookingFilter("all")} style={{ padding: "7px 16px", borderRadius: "8px", border: "none", background: "rgba(14,165,233,0.1)", color: "#a855f7", fontSize: "12px", fontWeight: "700", cursor: "pointer" }}>Show All</button>
                       </div>
                     ) : filtered.map((booking, i) => (
-                      <BookingCard key={i} booking={booking} onCancelClick={handleCancelClick} onWriteReview={() => setBookingHistory(prev => [...prev])} />
+                      <BookingCard key={booking.id || i} booking={booking} onCancelClick={handleCancelClick} onWriteReview={() => setBookingHistory(prev => [...prev])} />
                     ));
                   })()}
                 </div>
@@ -1576,10 +1720,9 @@ function Profile() {
                   if (emailError) { setError(emailError); return; }
                   try {
                     const response = await fetch("https://formspree.io/f/mrbpgvzd", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(payload) });
-                    const result = await response.json();
                     if (response.ok) { setMessage("Message sent! We'll get back to you soon."); formEl.reset(); }
                     else setError("Failed to send message. Please try again.");
-                  } catch (err) { setError("Something went wrong. Please try again."); }
+                  } catch (err) { console.error(err); setError("Something went wrong. Please try again."); }
                 }} style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
                   <div className="prf-grid-2col-contact" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px" }}>
                     <div className="prf_field">
@@ -1651,6 +1794,18 @@ function Profile() {
             )}
 
             {/* ── ADMIN ── */}
+            {activeTab === "payment" && (
+              <div>
+                <div className="prf-section-header">
+                  <h2 className="prf-section-title qw_shine_heading">Payment Details</h2>
+                  <p className="prf-section-sub">Where money is sent to you. Only you and the QuickWheels admin can see these details.</p>
+                </div>
+                {isDealer && dealerStatus === "approved" && <RazorpayConnectCard />}
+                {isDealer && dealerStatus === "approved" && <PaymentDetailsForm mode="dealer" />}
+                {isAdmin && <PaymentDetailsForm mode="admin" />}
+              </div>
+            )}
+
             {activeTab === "admin" && (
               <div>
                 <div className="prf-section-header">
@@ -1727,6 +1882,15 @@ function Profile() {
                   <h2 className="prf-section-title qw_shine_heading">Account Settings</h2>
                   <p className="prf-section-sub">Manage account-level actions. These cannot be undone.</p>
                 </div>
+                <div className="prf-tab-card" style={{ marginBottom: 16 }}>
+                  <h3 style={{ margin: "0 0 6px", color: "#fff", fontSize: "15px", fontWeight: "800" }}>My data</h3>
+                  <p style={{ color: "rgba(255,255,255,0.5)", fontSize: "13px", margin: "0 0 14px", lineHeight: "1.6" }}>Get everything QuickWheels holds about your account (bookings, payments, notifications, settings) as one file. Download it now, or we email a private link to your account address (the link works for 7 days and only while you are signed in).</p>
+                  <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                    <button type="button" onClick={handleDownloadNow} disabled={exportBusy} style={{ padding: "9px 20px", borderRadius: "8px", background: "linear-gradient(135deg,#6366f1,#a855f7)", border: "none", color: "#fff", fontWeight: "700", fontSize: "13px", cursor: exportBusy ? "default" : "pointer", opacity: exportBusy ? 0.6 : 1 }}>{exportBusy ? "Please wait..." : "Download now"}</button>
+                    <button type="button" onClick={handleExportData} disabled={exportBusy} style={{ padding: "9px 20px", borderRadius: "8px", background: "transparent", border: "1px solid rgba(255,255,255,0.22)", color: "#fff", fontWeight: "700", fontSize: "13px", cursor: exportBusy ? "default" : "pointer", opacity: exportBusy ? 0.6 : 1 }}>Email me my data</button>
+                  </div>
+                  {exportMsg && <p role="status" style={{ margin: "10px 0 0", fontSize: "12.5px", color: /^(We sent|Your data)/.test(exportMsg) ? "#86efac" : "#fca5a5", lineHeight: "1.5" }}>{exportMsg}</p>}
+                </div>
                 <div className="prf-danger-card">
                   <h3 style={{ color: "#ef4444", margin: "0 0 10px", fontSize: "15px", fontWeight: "800", display: "flex", alignItems: "center", gap: "6px" }}>
                     <svg 
@@ -1741,17 +1905,36 @@ function Profile() {
                     </svg>
                     Delete Account
                   </h3>
-                  <p style={{ color: "rgba(255,255,255,0.5)", fontSize: "13px", marginBottom: "20px", lineHeight: "1.6" }}>Once you delete your account, all your booking history and personal data will be permanently removed. This action cannot be undone.</p>
+                  <p style={{ color: "rgba(255,255,255,0.5)", fontSize: "13px", marginBottom: "20px", lineHeight: "1.6" }}>Deleting your account removes your sign-in and your personal details: notifications, alert settings, emergency contact, profile picture and ID photos. Your past bookings, payments and receipts stay, without your name, email or phone, because accounting and tax rules require the records. You cannot delete while you have an active booking or an unpaid penalty. This cannot be undone.</p>
                   {showDeleteConfirm ? (
                     <div style={{ padding: "16px", background: "rgba(239,68,68,0.07)", border: "1px solid rgba(239,68,68,0.22)", borderRadius: "10px", marginBottom: "12px" }}>
-                      <p style={{ color: "#ef4444", fontWeight: "700", margin: "0 0 12px", fontSize: "13px" }}>Are you absolutely sure? This cannot be undone.</p>
+                      {!deletePlan && !deleteError && <p style={{ color: "rgba(255,255,255,0.6)", margin: 0, fontSize: "13px" }}>Checking what will be removed...</p>}
+                      {deleteError && <p role="alert" style={{ color: "#fca5a5", margin: "0 0 12px", fontSize: "13px", lineHeight: "1.6", whiteSpace: "pre-line" }}>{deleteError}</p>}
+                      {deletePlan && deletePlan.summary && (
+                        <div style={{ fontSize: "12.5px", lineHeight: "1.6", color: "rgba(255,255,255,0.75)", marginBottom: "14px" }}>
+                          <div><b style={{ color: "#fff" }}>Will be removed:</b> {deletePlan.summary.removed}.</div>
+                          <div><b style={{ color: "#fff" }}>Will be kept without your name, email or phone:</b> {deletePlan.summary.kept}.</div>
+                          <div style={{ marginTop: "6px", color: "rgba(255,255,255,0.55)" }}>We will email a confirmation to {user && user.email ? user.email : "your address"} when it is done.</div>
+                        </div>
+                      )}
+                      {deletePlan && !deleteError && (
+                        <>
+                          <p style={{ color: "#ef4444", fontWeight: "700", margin: "0 0 8px", fontSize: "13px" }}>Are you absolutely sure? Type DELETE to confirm.</p>
+                          <input
+                            value={deleteText} onChange={(e) => setDeleteText(e.target.value)} placeholder="DELETE" autoComplete="off" aria-label="Type DELETE to confirm"
+                            style={{ width: "100%", boxSizing: "border-box", padding: "9px 12px", marginBottom: "12px", borderRadius: "8px", border: "1px solid rgba(239,68,68,0.35)", background: "rgba(0,0,0,0.2)", color: "#fff", fontSize: "13px", fontFamily: "inherit" }}
+                          />
+                        </>
+                      )}
                       <div style={{ display: "flex", gap: "10px" }}>
-                        <button onClick={handleDeleteConfirmed} style={{ padding: "9px 20px", borderRadius: "8px", background: "#ef4444", border: "none", color: "#fff", fontWeight: "700", fontSize: "13px", cursor: "pointer" }}>Yes, Delete My Account</button>
-                        <button onClick={() => setShowDeleteConfirm(false)} style={{ padding: "9px 20px", borderRadius: "8px", background: "transparent", border: "1px solid rgba(255,255,255,0.1)", color: "rgba(255,255,255,0.6)", fontWeight: "700", fontSize: "13px", cursor: "pointer" }}>Cancel</button>
+                        {deletePlan && !deleteError && (
+                          <button disabled={deleteBusy || deleteText !== "DELETE"} onClick={handleDeleteConfirmed} style={{ padding: "9px 20px", borderRadius: "8px", background: "#ef4444", border: "none", color: "#fff", fontWeight: "700", fontSize: "13px", cursor: deleteBusy || deleteText !== "DELETE" ? "default" : "pointer", opacity: deleteBusy || deleteText !== "DELETE" ? 0.5 : 1 }}>{deleteBusy ? "Deleting..." : "Yes, delete my account"}</button>
+                        )}
+                        <button onClick={() => { setShowDeleteConfirm(false); setDeleteError(""); }} style={{ padding: "9px 20px", borderRadius: "8px", background: "transparent", border: "1px solid rgba(255,255,255,0.1)", color: "rgba(255,255,255,0.6)", fontSize: "13px", cursor: "pointer" }}>Cancel</button>
                       </div>
                     </div>
                   ) : (
-                    <button onClick={() => setShowDeleteConfirm(true)} className="delete_btn">
+                    <button onClick={startDelete} className="delete_btn">
                       <span>Delete Account</span>
                       <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" className="svg_icon"><path strokeLinecap="round" strokeLinejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" /></svg>
                     </button>

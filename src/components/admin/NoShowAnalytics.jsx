@@ -1,12 +1,8 @@
 // src/components/admin/NoShowAnalytics.jsx
 import { useState, useMemo } from "react";
 import { useDateRange } from "../../context/DateRangeContext";
+import useMoney from "../../hooks/useMoney";
 
-function fmt(n, prefix = "₹") {
-  if (n >= 100000) return `${prefix}${(n / 100000).toFixed(1)}L`;
-  if (n >= 1000)   return `${prefix}${(n / 1000).toFixed(1)}K`;
-  return `${prefix}${Math.round(n)}`;
-}
 
 function toDate(val) {
   if (!val) return null;
@@ -138,6 +134,7 @@ function Table({ headers, rows, emptyMsg = "No data" }) {
 // ── Main Component ────────────────────────────────────────────────────────────
 
 export default function NoShowAnalytics({ bookings = [] }) {
+  const { money } = useMoney();
   const { filterByRange } = useDateRange();
   const [activeTab, setActiveTab] = useState("overview");
 
@@ -321,13 +318,13 @@ export default function NoShowAnalytics({ bookings = [] }) {
         <StatCard 
           svg={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ef4444" strokeWidth="2.5"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>} 
           label="Lost Revenue" 
-          value={fmt(summary.lostRevenue)} 
+          value={money(summary.lostRevenue, { compact: true })} 
           color="#ef4444" 
         />
         <StatCard 
           svg={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" strokeWidth="2.5"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>} 
           label="Avg Loss / NS" 
-          value={fmt(summary.avgLostPerNS)} 
+          value={money(summary.avgLostPerNS, { compact: true })} 
           color="#f59e0b" 
         />
         <StatCard
@@ -509,7 +506,7 @@ export default function NoShowAnalytics({ bookings = [] }) {
                       <span style={{ color: "#ef4444", fontWeight: "800", marginRight: "8px" }}>{i + 1}</span>
                       {c.model}
                     </span>
-                    <span style={{ color: "#ef4444", fontWeight: "700", fontSize: "12.5px", flexShrink: 0 }}>{c.count}x · {fmt(c.lost)}</span>
+                    <span style={{ color: "#ef4444", fontWeight: "700", fontSize: "12.5px", flexShrink: 0 }}>{c.count}x · {money(c.lost, { compact: true })}</span>
                   </div>
                 ))
               )}
@@ -558,7 +555,7 @@ export default function NoShowAnalytics({ bookings = [] }) {
       {activeTab === "by car" && (
         <Table
           headers={["Asset Class", "No-Shows", "Lost Vector", "Avg Deficit"]}
-          rows={byCar.map(c => [c.model, c.count, fmt(c.lost), fmt(c.count > 0 ? c.lost / c.count : 0)])}
+          rows={byCar.map(c => [c.model, c.count, money(c.lost, { compact: true }), money(c.count > 0 ? c.lost / c.count : 0, { compact: true })])}
           emptyMsg="No active data failures logged."
         />
       )}
@@ -606,7 +603,7 @@ export default function NoShowAnalytics({ bookings = [] }) {
                 </div>
                 <div style={{ textAlign: "right" }}>
                   <p style={{ margin: 0, color: u.count >= 3 ? "#ef4444" : "#f59e0b", fontWeight: "800", fontSize: "15px" }}>{u.count}x</p>
-                  <p style={{ margin: 0, color: "rgba(255,255,255,0.35)", fontSize: "11px" }}>{fmt(u.lost)} lost</p>
+                  <p style={{ margin: 0, color: "rgba(255,255,255,0.35)", fontSize: "11px" }}>{money(u.lost, { compact: true })} lost</p>
                 </div>
                 {u.count >= 3 && (
                   <span style={{
@@ -623,7 +620,7 @@ export default function NoShowAnalytics({ bookings = [] }) {
       {activeTab === "by dealer" && (
         <Table
           headers={["Merchant Entity", "No-Shows", "Lost Revenue", "Avg Damage"]}
-          rows={byDealer.map(d => [d.name, d.count, fmt(d.lost), fmt(d.count > 0 ? d.lost / d.count : 0)])}
+          rows={byDealer.map(d => [d.name, d.count, money(d.lost, { compact: true }), money(d.count > 0 ? d.lost / d.count : 0, { compact: true })])}
           emptyMsg="All provider terminals operating safely."
         />
       )}
@@ -668,7 +665,7 @@ export default function NoShowAnalytics({ bookings = [] }) {
                   </div>
                 </div>
                 <div style={{ textAlign: "right", flexShrink: 0 }}>
-                  <p style={{ margin: 0, color: "#ef4444", fontWeight: "800", fontSize: "14px" }}>{fmt(b.total || 0)}</p>
+                  <p style={{ margin: 0, color: "#ef4444", fontWeight: "800", fontSize: "14px" }}>{money(b.total || 0, { compact: true })}</p>
                   <p style={{ margin: 0, color: "rgba(255,255,255,0.3)", fontSize: "11px" }}>
                     {toDate(b.createdAt)?.toLocaleDateString("en-IN") ?? "—"}
                   </p>

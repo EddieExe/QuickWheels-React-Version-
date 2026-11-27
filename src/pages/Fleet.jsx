@@ -302,9 +302,15 @@ function AvailabilityCalendarModal({
   async function fetchBlockedDates() {
     setLoading(true);
     try {
+      // FIX: was querying the full /bookings collection across ALL users
+      // just to shade blocked dates on the calendar — this only needs
+      // carId/status/pickupDate/dropoffDate, none of which is sensitive,
+      // so it now reads from /bookingAvailability instead. See
+      // bookingCreationService.js for how that index is seeded/kept in
+      // sync. /bookings itself can now be scoped to owner/dealer/admin.
       const snap = await getDocs(
         query(
-          collection(db, "bookings"),
+          collection(db, "bookingAvailability"),
           where("carId", "==", car.id),
           where("status", "in", ["confirmed", "on_hold", "pending_approval"]),
         ),
@@ -313,9 +319,6 @@ function AvailabilityCalendarModal({
       snap.docs.forEach((doc) => {
         const b = doc.data();
         if (!b.pickupDate || !b.dropoffDate) return;
-        const bLoc = normalizeLocation(b.pickupLocation || b.pickup || "");
-        const rLoc = normalizeLocation(userPickupLocation || "");
-        if (rLoc && bLoc && bLoc !== rLoc) return;
         const start = new Date(b.pickupDate + "T00:00:00");
         const end = new Date(b.dropoffDate + "T00:00:00");
         let cur = new Date(start);
@@ -2185,6 +2188,8 @@ function Fleet() {
         const dealers = {};
         const allDealerCars = [];
         for (const dealerDoc of dealersSnap.docs) {
+          // Dealers whose documents are not verified yet are hidden from customers.
+          if (dealerDoc.data().verificationStatus !== "verified") continue;
           const dealer = { id: dealerDoc.id, ...dealerDoc.data() };
           dealers[dealer.id] = dealer;
           const carsSnap = await getDocs(
@@ -2216,26 +2221,28 @@ function Fleet() {
     fetchAvailability(
       bookingSummary.pickupDate,
       bookingSummary.dropoffDate,
-      bookingSummary.pickup,
     );
   }, [bookingSummary]);
 
-  async function fetchAvailability(pickupDate, dropoffDate, pickupLocation) {
+  async function fetchAvailability(pickupDate, dropoffDate) {
     setAvailabilityLoading(true);
     try {
+      // FIX: was querying every active booking, PLATFORM-WIDE, across
+      // every user, with zero scoping — just to compute "unavailable"
+      // badges for the fleet grid. Only carId/pickupDate/dropoffDate/
+      // status are actually used below, none of which is sensitive, so
+      // this now reads from /bookingAvailability instead. This was one
+      // of the main reasons /bookings' `list` rule had to stay wide open.
       const snap = await getDocs(
         query(
-          collection(db, "bookings"),
+          collection(db, "bookingAvailability"),
           where("status", "in", ["confirmed", "on_hold", "pending_approval"]),
         ),
       );
-      const uLoc = normalizeLocation(pickupLocation || "");
       const unavailable = {};
       snap.docs.forEach((d) => {
         const b = d.data();
         if (!b.carId || !b.pickupDate || !b.dropoffDate) return;
-        const bLoc = normalizeLocation(b.pickupLocation || b.pickup || "");
-        if (uLoc && bLoc && bLoc !== uLoc) return;
         if (
           datesOverlap(b.pickupDate, b.dropoffDate, pickupDate, dropoffDate)
         ) {
@@ -2270,6 +2277,16 @@ function Fleet() {
   function handleSelectCar(car) {
     if (!isBookingComplete()) {
       setShowModal(true);
+      return;
+    }
+    if (unavailableCarIds[car.id]) {
+      handleViewAvailability(car);
+      return;
+    }
+    if (userOverlappingBookings.allCars) {
+      alert(
+        "You already have an active booking overlapping with these dates. Please choose different dates or manage your existing booking in Profile.",
+      );
       return;
     }
     localStorage.setItem("selectedCar", JSON.stringify(car));

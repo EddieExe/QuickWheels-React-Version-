@@ -20,7 +20,7 @@ export const FALLBACK_RATES = {
   USD: 1,
   EUR: 0.92,
   GBP: 0.79,
-  INR: 83.5,
+  INR: 96.5, // ~market rate as of mid-2026. Only used if the live fetch AND the cache are both unavailable.
   CAD: 1.36,
   AUD: 1.52,
   JPY: 150.2,

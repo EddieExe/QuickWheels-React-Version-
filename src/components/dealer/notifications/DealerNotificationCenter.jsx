@@ -34,6 +34,8 @@ export default function DealerNotificationCenter({
 }) {
   const [notifications, setNotifications] = useState([]);
   const [loading, setLoading] = useState(true);
+  // Newest first by default; priority order is an option
+  const [sortMode, setSortMode] = useState("newest");
 
   useEffect(() => {
     if (!dealerId) return;
@@ -83,8 +85,10 @@ export default function DealerNotificationCenter({
       return true;
     })
     .sort((a, b) => {
-      const pd = PRIORITY_ORDER[a.priority] - PRIORITY_ORDER[b.priority];
-      if (pd !== 0) return pd;
+      if (sortMode === "priority") {
+        const pd = PRIORITY_ORDER[a.priority] - PRIORITY_ORDER[b.priority];
+        if (pd !== 0) return pd;
+      }
       return new Date(b.createdAt) - new Date(a.createdAt);
     });
 
@@ -231,6 +235,17 @@ export default function DealerNotificationCenter({
           <p style={{ margin: 0, color: T.textSec, fontSize: "12px" }}>
             {unreadCount} unread notification{unreadCount !== 1 ? "s" : ""}
           </p>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", marginTop: "8px", color: T.textSec, fontSize: "11px" }}>
+            Sort by
+            <select
+              value={sortMode}
+              onChange={(e) => setSortMode(e.target.value)}
+              style={{ background: "rgba(255,255,255,0.05)", color: "#fff", border: "1px solid rgba(255,255,255,0.1)", borderRadius: "8px", padding: "4px 8px", fontSize: "11px" }}
+            >
+              <option value="newest" style={{ background: "#111" }}>Newest first</option>
+              <option value="priority" style={{ background: "#111" }}>Priority (high to low)</option>
+            </select>
+          </label>
         </div>
         {unreadCount > 0 && (
           <button

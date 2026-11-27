@@ -1,8 +1,8 @@
 // src/utils/verificationUtils.js
 import { db } from "../firebase";
-import { doc, updateDoc, getDoc, setDoc } from "firebase/firestore";
+import { doc, updateDoc, setDoc } from "firebase/firestore";
 import emailjs from "@emailjs/browser";
-import { uploadToCloudinary } from "./uploadImage";
+import { uploadPrivateFile } from "./privateStorage";
 
 /**
  * Generate a unique verification code
@@ -72,13 +72,20 @@ export const sendVerificationCode = async (email, code, name) => {
  * @param {File} file - ID document file
  * @param {string} bookingId - Booking ID
  * @param {string} docType - Type of document (aadhar, passport, license)
- * @returns {Promise<string>} Download URL
+ * @returns {Promise<string>} private storage path
  */
 export const uploadCustomerID = async (file, bookingId, docType) => {
   try {
-    // ✅ Use Cloudinary instead of Firebase Storage
-    const result = await uploadToCloudinary(file);
-    return result.url;
+    // FIX: docType was accepted as a parameter but never actually used —
+    // now it organizes ID documents by type within the booking's folder
+    // (e.g. verification/{bookingId}/id_documents/license vs /passport),
+    // useful when a customer uploads more than one ID type/page.
+    // Private now: Firebase Storage, readable only by the booking's customer, its approved
+    // dealer and admins. Returns the storage PATH (InspectionReportViewer shows it).
+    return await uploadPrivateFile(
+      file,
+      `bookings/${bookingId}/id_documents/${docType || "other"}`
+    );
   } catch (error) {
     console.error("Failed to upload customer ID:", error);
     throw error;
@@ -101,9 +108,10 @@ export const saveDigitalSignature = async (canvas, bookingId, signerType) => {
       const file = new File([blob], `signature_${signerType}.png`, { type: "image/png" });
       
       try {
-        // ✅ Use Cloudinary instead of Firebase Storage
-        const result = await uploadToCloudinary(file);
-        resolve(result.url);
+        // Signatures are private now: Firebase Storage, readable only by the booking's
+        // customer, its approved dealer and admins. We keep the PATH, not a link.
+        const path = await uploadPrivateFile(file, `bookings/${bookingId}/signatures`);
+        resolve(path);
       } catch (error) {
         reject(error);
       }
@@ -283,31 +291,91 @@ export const generateInvoiceHTML = (booking, inspection, extraCharges) => {
  * Send invoice email to customer
  * @param {object} booking - Booking data
  * @param {object} extraCharges - Extra charges
- * @param {string} invoiceHTML - HTML invoice content
  */
-export const sendInvoiceEmail = async (booking, extraCharges, invoiceHTML) => {
+// FIX: this previously pointed at TEMPLATE_ID = "template_invoice", which
+// doesn't exist in the EmailJS account — every call failed with a 400 from
+// EmailJS's API, blocking the entire return-verification flow at "Send
+// Invoice to Customer" with no way to proceed. It also tried to pass a
+// full raw HTML document as a single template variable (invoice_link),
+// which isn't how EmailJS templates work even when the template ID is
+// valid — a template only fills in its own predefined placeholder slots,
+// it doesn't render an arbitrary HTML blob dropped into one of them.
+// The function's own comments even flagged this as unfinished ("might not
+// work as expected").
+//
+// Fixed to reuse the SAME real, working template (template_npbllll) and
+// field set that sendVerificationCode() above (the OTP email that IS
+// working) and DealerDashboard.jsx's sendBookingEmail() already use
+// successfully — building the itemized charges as an HTML admin_message
+// block instead, since that field is already proven to render arbitrary
+// HTML content correctly (the OTP email uses a <strong> tag in it today).
+export const sendInvoiceEmail = async (booking, extraCharges, depositRelease, remainingBalanceDue) => {
   const SERVICE_ID = "service_crw994k";
-  const TEMPLATE_ID = "template_invoice";
+  const TEMPLATE_ID = "template_npbllll"; // Same real template as sendVerificationCode/sendBookingEmail
   const PUBLIC_KEY = "TJIFq6s5ghB-Qg91W";
-  
+
+  const symbol = booking.currencySymbol || "$";
+  const finalTotal = (booking.total || 0) + (extraCharges?.total || 0);
+
+  const lines = [
+    ["Extra Mileage", extraCharges?.mileage],
+    ["Fuel Refill", extraCharges?.fuel],
+    ["Damage Penalty", extraCharges?.damages],
+    ["Cleaning Fee", extraCharges?.cleaning],
+    ["Late Return Fee", extraCharges?.lateReturn],
+  ].filter(([, amt]) => amt > 0);
+
+  let chargesHTML = `Your trip has ended and the final invoice is ready.<br/><br/>`;
+  chargesHTML += `<strong>Base Rental:</strong> ${symbol}${(booking.totalDisplayed ?? booking.total ?? 0).toFixed(2)}<br/>`;
+  if (lines.length > 0) {
+    chargesHTML += `<br/><strong>Extra Charges:</strong><br/>`;
+    lines.forEach(([label, amt]) => {
+      chargesHTML += `&nbsp;&nbsp;${label}: ${symbol}${amt.toFixed(2)}<br/>`;
+    });
+  }
+  if (depositRelease) {
+    chargesHTML += `<br/><strong>Security Deposit:</strong> Collected ${symbol}${depositRelease.deposit.toLocaleString()}, Released ${symbol}${depositRelease.releaseAmount.toLocaleString()}<br/>`;
+  }
+  if (remainingBalanceDue > 0) {
+    chargesHTML += `<br/><strong style="color:#ef4444;">⚠️ Extra charges exceeded your deposit — ${symbol}${remainingBalanceDue.toLocaleString()} is still owed and will be collected separately.</strong><br/>`;
+  }
+
   try {
-    // Note: EmailJS may not support sending raw HTML easily
-    // Consider using a proper email service or convert to PDF first
     await emailjs.send(
       SERVICE_ID,
       TEMPLATE_ID,
       {
-        to_email: booking.userEmail,
-        to_name: booking.userName || "Customer",
-        booking_id: booking.bookingId,
+        email: booking.userEmail,
+        email_subject: "🧾 Your QuickWheels Final Invoice",
+        header_color: "linear-gradient(135deg,#064e3b,#22c55e)",
+        header_subtitle: "Trip Completed",
+        email_icon: "🧾",
+        greeting: `Hi, ${booking.userName || booking.userEmail}!`,
+        email_subtitle: "Final Invoice",
+        admin_message: chargesHTML,
+        admin_message_bg: "#f0f9ff",
+        admin_message_border: "4px solid #4ce3f7",
+        admin_message_padding: "20px 24px",
+        admin_message_margin: "0 0 24px",
+        details_title: "Trip Details",
         car_model: booking.carModel,
-        pickup_date: booking.pickupDate,
-        dropoff_date: booking.dropoffDate,
-        base_amount: booking.total || 0,
-        extra_charges: extraCharges?.total || 0,
-        total_amount: (booking.total || 0) + (extraCharges?.total || 0),
-        // You might need to upload the HTML to Cloudinary first
-        invoice_link: invoiceHTML, // This might not work as expected
+        pickup: booking.pickup,
+        dropoff: booking.dropoff,
+        date_label: "Pickup Date",
+        date_value: booking.pickupDate,
+        extra_label: "Return Date",
+        extra_value: booking.dropoffDate,
+        amount_label: "Final Total",
+        total: finalTotal.toFixed(2),
+        addons_display: "none",
+        addons: "",
+        days: String(booking.days || ""),
+        car_total: "",
+        addons_total: "",
+        footer_message: "Thank you for choosing QuickWheels! Safe travels.",
+        booking_id: booking.bookingId,
+        currency: booking.currency || "USD",
+        currency_symbol: symbol,
       },
       PUBLIC_KEY
     );
@@ -343,19 +411,11 @@ export const updateBookingStatus = async (bookingId, status, metadata = {}) => {
   });
 };
 
-// Add this function to vehicleStatusUtils.js
-export const getCarStatus = (car) => {
-  // If car has new status field, use it
-  if (car.status && VEHICLE_STATUS[car.status.toUpperCase()]) {
-    return car.status;
-  }
-  
-  // Map old isAvailable to new status
-  if (car.isAvailable === true) {
-    return "available";
-  } else if (car.isAvailable === false) {
-    return "unavailable";
-  }
-  
-  return "available";
-};
+// NOTE: getCarStatus() was removed from this file — it referenced
+// VEHICLE_STATUS, which isn't defined or imported anywhere in
+// verificationUtils.js (a real ReferenceError waiting to happen the moment
+// it was called). Its own comment said "Add this function to
+// vehicleStatusUtils.js" — it looks like it was drafted for that file and
+// accidentally left here instead. If you still need this function, move it
+// into src/utils/vehicleStatusUtils.js where VEHICLE_STATUS actually lives,
+// rather than restoring it here.

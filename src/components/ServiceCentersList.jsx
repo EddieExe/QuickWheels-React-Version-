@@ -1,3 +1,5 @@
+// src/components/ServiceCentersList.jsx
+
 import { useState, useEffect, useRef } from 'react';
 import { API_KEYS } from '../utils/apiConfig';
 
@@ -52,7 +54,6 @@ function inferServices(primaryType, types = []) {
     oil_change_service:  'Oil Change',
     auto_body_shop:      'Body Work',
     auto_glass_repair:   'Glass Repair',
-    auto_body_shop:      'Body Work',
     electric_vehicle_charging_station: '⚡ EV Charging',
   };
   const s = new Set();

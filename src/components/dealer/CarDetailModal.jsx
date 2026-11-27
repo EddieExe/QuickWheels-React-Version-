@@ -1,13 +1,11 @@
+// src/components/dealer/CarDetailModal.jsx
+
 import { useState, useEffect, useMemo } from "react";
 import { collection, getDocs, query, where } from "firebase/firestore";
 import ImageCarousel from "./ImageCarousel";
+import useMoney from "../../hooks/useMoney";
+import { isRevenueBooking, bookingRevenueUsd, revenueDate, sumRevenueUsd, countRevenueBookings } from "../../utils/revenueUtils";
 
-const fmtCurrency = (n) =>
-  new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    maximumFractionDigits: 0,
-  }).format(n || 0);
 
 const fmtDate = (ts) => {
   if (!ts) return "—";
@@ -235,6 +233,7 @@ function StatCard({ label, value, sub, color = "#a855f7", icon }) {
 }
 
 function BookingRow({ booking }) {
+  const { money } = useMoney();
   const effKey = getEffKey(booking);
   const s = STATUS_STYLES[effKey] || STATUS_STYLES.confirmed;
   const isGood = [
@@ -330,7 +329,7 @@ function BookingRow({ booking }) {
           textAlign: "right",
         }}
       >
-        ${booking.total?.toLocaleString() || "0"}
+        {money(booking.total ?? 0)}
       </p>
     </div>
   );
@@ -344,6 +343,7 @@ export default function CarDetailModal({
   onToggleAvailability,
   onDelete,
 }) {
+  const { money } = useMoney();
   const [activeTab, setActiveTab] = useState("overview");
   const [deleteGuard, setDeleteGuard] = useState(false);
 
@@ -361,13 +361,7 @@ export default function CarDetailModal({
   );
 
   const stats = useMemo(() => {
-    const revenue = carBookings
-      .filter((b) =>
-        ["confirmed", "completed", "dealer_confirmed", "active"].includes(
-          b.status,
-        ),
-      )
-      .reduce((s, b) => s + (b.total || 0), 0);
+    const revenue = sumRevenueUsd(carBookings);
     const completed = carBookings.filter(
       (b) => b.status === "completed",
     ).length;
@@ -378,7 +372,7 @@ export default function CarDetailModal({
       (b) => b.status === "cancelled" || b.status?.startsWith("cancelled_"),
     ).length;
     const avgValue = carBookings.length
-      ? revenue / Math.max(completed + active, 1)
+      ? revenue / Math.max(countRevenueBookings(carBookings), 1)
       : 0;
     const avgDays = carBookings.length
       ? carBookings.reduce((s, b) => s + (b.days || 0), 0) / carBookings.length
@@ -404,22 +398,18 @@ export default function CarDetailModal({
   }, [carBookings]);
 
   const monthlyData = useMemo(() => {
+    // Revenue per month, by the month the trip started (see revenueUtils.js).
     const map = {};
     carBookings.forEach((b) => {
-      if (!b.createdAt) return;
-      const d = b.createdAt?.toDate
-        ? b.createdAt.toDate()
-        : new Date(b.createdAt);
-      const key = d.toLocaleDateString("en-US", {
-        month: "short",
-        year: "2-digit",
-      });
-      if (!map[key]) map[key] = { label: key, revenue: 0, bookings: 0 };
+      if (!isRevenueBooking(b)) return;
+      const d = revenueDate(b);
+      if (!d) return;
+      const key = d.toLocaleDateString("en-US", { month: "short", year: "2-digit" });
+      if (!map[key]) map[key] = { label: key, revenue: 0, bookings: 0, ts: new Date(d.getFullYear(), d.getMonth(), 1).getTime() };
       map[key].bookings++;
-      if (["confirmed", "completed", "dealer_confirmed"].includes(b.status))
-        map[key].revenue += b.total || 0;
+      map[key].revenue += bookingRevenueUsd(b);
     });
-    return Object.values(map).slice(-6);
+    return Object.values(map).sort((a, b) => a.ts - b.ts).slice(-6);
   }, [carBookings]);
 
   const maxRevenue = Math.max(...monthlyData.map((m) => m.revenue), 1);
@@ -1180,7 +1170,7 @@ export default function CarDetailModal({
                     lineHeight: 1,
                   }}
                 >
-                  ${car.price}
+                  {money(car.price)}
                 </p>
                 <p
                   className="cdm-price-label"
@@ -1345,7 +1335,7 @@ export default function CarDetailModal({
                 <div className="cdm-stat-card">
                   <StatCard
                     label="Total Revenue"
-                    value={fmtCurrency(stats.revenue)}
+                    value={money(stats.revenue, { decimals: 0 })}
                     sub="From confirmed bookings"
                     color="#22c55e"
                     icon={
@@ -1373,7 +1363,7 @@ export default function CarDetailModal({
                 <div className="cdm-stat-card">
                   <StatCard
                     label="Avg. Booking Value"
-                    value={fmtCurrency(stats.avgValue)}
+                    value={money(stats.avgValue, { decimals: 0 })}
                     sub="Per confirmed trip"
                     color="#8b5cf6"
                     icon={
@@ -1449,7 +1439,7 @@ export default function CarDetailModal({
                         fontSize: "16px",
                       }}
                     >
-                      {fmtCurrency(stats.revenue)}
+                      {money(stats.revenue, { decimals: 0 })}
                     </span>
                   </div>
                   <div
@@ -1483,9 +1473,7 @@ export default function CarDetailModal({
                               whiteSpace: "nowrap",
                             }}
                           >
-                            {revenue >= 1000
-                              ? `$${(revenue / 1000).toFixed(1)}k`
-                              : `$${revenue}`}
+                            {money(revenue, { compact: true })}
                           </span>
                           <div
                             style={{
@@ -1888,7 +1876,7 @@ export default function CarDetailModal({
                             textAlign: "right",
                           }}
                         >
-                          ${b.total?.toLocaleString() || "0"}
+                          {money(b.total ?? 0)}
                         </p>
                       </div>
                     </div>
@@ -1945,7 +1933,7 @@ export default function CarDetailModal({
                       ["Seats", car.seats ? `${car.seats} seats` : "—"],
                       ["Luggage", car.bags || "—"],
                       ["Range", car.range || "—"],
-                      ["Price / Day", `$${car.price}`],
+                      ["Price / Day", money(car.price)],
                       ["City", car.location || "—"],
                     ].map(([label, value]) => (
                       <div

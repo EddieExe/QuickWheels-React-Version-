@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import "../styles/header.css";
+import NotificationCenter from "./notifications/NotificationCenter";
 
 const MAX_WIDTH_PERCENT = 80;
 const MIN_WIDTH_PERCENT = 60;
@@ -184,6 +185,7 @@ function Navbar() {
         </ul>
 
         <div className="pnav-actions">
+          {/* Search icon removed for now (it was only a placeholder):
           <button
             type="button"
             className="pnav-search-btn"
@@ -203,6 +205,17 @@ function Navbar() {
               <line x1="21" y1="21" x2="16.65" y2="16.65" />
             </svg>
           </button>
+          */}
+
+          {user && (
+            <div className="pnav-bell-wrap">
+              <style>{`
+                .pnav-bell-wrap .dnav-bell-btn { color: #1a1a2e !important; }
+                .pnav-bell-wrap .dnav-bell-btn svg { stroke: #1a1a2e !important; }
+              `}</style>
+              <NotificationCenter />
+            </div>
+          )}
 
           {user ? (
             <div className="pnav-profile-wrapper" ref={profileRef}>

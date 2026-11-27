@@ -1,6 +1,10 @@
+// src/components/dealer/RevenueWidget.jsx
+
 import { useState, useEffect, useMemo } from "react";
 import { collection, query, where, onSnapshot } from "firebase/firestore";
 import { db } from "../../firebase";
+import useMoney from "../../hooks/useMoney";
+import { isRevenueBooking, bookingRevenueUsd, revenueDate } from "../../utils/revenueUtils";
 
 const T = {
   cyan: "#4ce3f7",
@@ -9,6 +13,7 @@ const T = {
 };
 
 export default function RevenueWidget({ dealerId }) {
+  const { money } = useMoney();
   const [bookings, setBookings] = useState([]);
   const [loading, setLoading] = useState(true);
 
@@ -34,47 +39,25 @@ export default function RevenueWidget({ dealerId }) {
 
   const revenue = useMemo(() => {
     const now = new Date();
-    const today = now.toISOString().split('T')[0];
     const weekAgo = new Date(now);
     weekAgo.setDate(weekAgo.getDate() - 7);
-    const monthAgo = new Date(now);
-    monthAgo.setMonth(monthAgo.getMonth() - 1);
-    
-    const completedStatuses = ["confirmed", "completed", "dealer_confirmed"];
-    
-    const todayRevenue = bookings
-      .filter(b => {
-        const bookingDate = b.createdAt?.toDate?.() || new Date(b.createdAt);
-        return completedStatuses.includes(b.status) && bookingDate.toISOString().split('T')[0] === today;
-      })
-      .reduce((sum, b) => sum + (b.total || 0), 0);
-    
-    const weekRevenue = bookings
-      .filter(b => {
-        const bookingDate = b.createdAt?.toDate?.() || new Date(b.createdAt);
-        return completedStatuses.includes(b.status) && bookingDate >= weekAgo;
-      })
-      .reduce((sum, b) => sum + (b.total || 0), 0);
-    
-    const monthRevenue = bookings
-      .filter(b => {
-        const bookingDate = b.createdAt?.toDate?.() || new Date(b.createdAt);
-        return completedStatuses.includes(b.status) && bookingDate >= monthAgo;
-      })
-      .reduce((sum, b) => sum + (b.total || 0), 0);
-    
-    return { today: todayRevenue, week: weekRevenue, month: monthRevenue };
+    // "This Month" = the current calendar month, same as the Monthly Revenue card.
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+
+    let today = 0, week = 0, month = 0;
+    bookings.forEach((b) => {
+      if (!isRevenueBooking(b)) return;
+      const d = revenueDate(b);
+      if (!d) return;
+      const usd = bookingRevenueUsd(b);
+      if (d.toDateString() === now.toDateString()) today += usd;
+      if (d >= weekAgo) week += usd;
+      if (d >= monthStart) month += usd;
+    });
+    return { today, week, month };
   }, [bookings]);
 
-  const formatCurrency = (value) => {
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: 'USD',
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
-    }).format(value);
-  };
-
+  
   return (
     <div className="dash-card" style={{
       background: "linear-gradient(145deg,rgba(255,255,255,.03),rgba(255,255,255,.01))",
@@ -161,7 +144,7 @@ export default function RevenueWidget({ dealerId }) {
           }}>
             <div style={{ fontSize: "11px", color: T.textSec, marginBottom: "4px", textTransform: "uppercase", letterSpacing: "0.5px" }}>Today</div>
             <div className="dash-big-num" style={{ fontSize: "28px", fontWeight: "800", color: T.green }}>
-              {formatCurrency(revenue.today)}
+              {money(revenue.today, { decimals: 0 })}
             </div>
           </div>
           
@@ -169,19 +152,19 @@ export default function RevenueWidget({ dealerId }) {
             <div style={{ flex: 1, padding: "12px", background: "rgba(255,255,255,.03)", borderRadius: "12px" }}>
               <div style={{ fontSize: "10px", color: T.textSec, marginBottom: "4px", textTransform: "uppercase", letterSpacing: "0.5px" }}>This Week</div>
               <div style={{ fontSize: "18px", fontWeight: "700", color: "#fff" }}>
-                {formatCurrency(revenue.week)}
+                {money(revenue.week, { decimals: 0 })}
               </div>
             </div>
             <div style={{ flex: 1, padding: "12px", background: "rgba(255,255,255,.03)", borderRadius: "12px" }}>
               <div style={{ fontSize: "10px", color: T.textSec, marginBottom: "4px", textTransform: "uppercase", letterSpacing: "0.5px" }}>This Month</div>
               <div style={{ fontSize: "18px", fontWeight: "700", color: "#fff" }}>
-                {formatCurrency(revenue.month)}
+                {money(revenue.month, { decimals: 0 })}
               </div>
             </div>
           </div>
           
           <div style={{ fontSize: "10px", color: T.textSec, textAlign: "center", paddingTop: "8px", borderTop: "1px solid rgba(255,255,255,.05)" }}>
-            Updated in real-time from confirmed bookings
+            Updated in real-time from picked-up and completed trips
           </div>
         </div>
       )}

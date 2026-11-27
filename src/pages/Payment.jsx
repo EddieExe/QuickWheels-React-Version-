@@ -2,17 +2,17 @@ import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { db } from "../firebase";
 import {
-  collection,
-  query,
-  where,
-  addDoc,
-  getDocs,
   doc,
   getDoc,
+  setDoc,
 } from "firebase/firestore";
 import { useAuth } from "../context/AuthContext";
-import { sendBookingReceipt } from "../utils/emailService";
 import { useCurrency } from "../context/CurrencyContext";
+import {
+  createAtomicBooking,
+  retryBookingEmail,
+} from "../services/bookingCreationService";
+import { TERMS_VERSION } from "../config/legalConfig";
 import "../styles/payment.css";
 
 // ─────────────────────────────────────────────────────────────
@@ -20,12 +20,12 @@ import "../styles/payment.css";
 // ─────────────────────────────────────────────────────────────
 const Icons = {
   User: ({ size = 20, color = "currentColor" }) => (
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" width={size} height={size}>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill={color} width={size} height={size}>
       <path fillRule="evenodd" d="M18.685 19.097A9.723 9.723 0 0 0 21.75 12c0-5.385-4.365-9.75-9.75-9.75S2.25 6.615 2.25 12a9.723 9.723 0 0 0 3.065 7.097A9.716 9.716 0 0 0 12 21.75a9.716 9.716 0 0 0 6.685-2.653Zm-12.54-1.285A7.486 7.486 0 0 1 12 15a7.486 7.486 0 0 1 5.855 2.812A8.224 8.224 0 0 1 12 20.25a8.224 8.224 0 0 1-5.855-2.438ZM15.75 9a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0Z" clipRule="evenodd" />
     </svg>
   ),
   Payment: ({ size = 20, color = "currentColor" }) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" width={size} height={size}>
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke={color} width={size} height={size}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v12m-3-2.818.879.659c1.171.879 3.07.879 4.242 0 1.172-.879 1.172-2.303 0-3.182C13.536 12.219 12.768 12 12 12c-.725 0-1.45-.22-2.003-.659-1.106-.879-1.106-2.303 0-3.182s2.9-.879 4.006 0l.415.33M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
     </svg>
   ),
@@ -45,110 +45,121 @@ Upi: ({ size = 20, color = "currentColor" }) => (
   </svg>
 ),
   Car: ({ size = 20, color = "currentColor" }) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" width={size} height={size}>
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke={color} width={size} height={size}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 18.75a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m3 0h6m-9 0H3.375a1.125 1.125 0 0 1-1.125-1.125V14.25m17.25 4.5a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m3 0h1.125c.621 0 1.129-.504 1.09-1.124a17.902 17.902 0 0 0-3.213-9.193 2.056 2.056 0 0 0-1.58-.86H14.25M16.5 18.75h-2.25m0-11.177v-.958c0-.568-.422-1.048-.987-1.106a48.554 48.554 0 0 0-10.026 0 1.106 1.106 0 0 0-.987 1.106v7.635m12-6.677v6.677m0 4.5v-4.5m0 0h-12" />
     </svg>
   ),
   Location: ({ size = 20, color = "currentColor" }) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" width={size} height={size}>
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke={color} width={size} height={size}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M15 10.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z" />
       <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 10.5c0 7.142-7.5 11.25-7.5 11.25S4.5 17.642 4.5 10.5a7.5 7.5 0 1 1 15 0Z" />
     </svg>
   ),
   Lock: ({ size = 20, color = "currentColor" }) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" width={size} height={size}>
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke={color} width={size} height={size}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z" />
     </svg>
   ),
   Check: ({ size = 20, color = "currentColor" }) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" width={size} height={size}>
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke={color} width={size} height={size}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
     </svg>
   ),
   Warning: ({ size = 20, color = "currentColor" }) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" width={size} height={size}>
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke={color} width={size} height={size}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126ZM12 15.75h.007v.008H12v-.008Z" />
     </svg>
   ),
   Prohibited: ({ size = 20, color = "currentColor" }) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" width={size} height={size}>
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke={color} width={size} height={size}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M18.364 18.364A9 9 0 0 0 5.636 5.636m12.728 12.728A9 9 0 0 1 5.636 5.636m12.728 12.728L5.636 5.636" />
     </svg>
   ),
+  Ban: ({ size = 20, color = "currentColor" }) => (
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke={color} width={size} height={size}>
+      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2" />
+      <path d="M6 6l12 12" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  ),
+  Refresh: ({ size = 20, color = "currentColor" }) => (
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke={color} width={size} height={size}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" />
+    </svg>
+  ),
   Clock: ({ size = 20, color = "currentColor" }) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" width={size} height={size}>
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke={color} width={size} height={size}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
     </svg>
   ),
   Email: ({ size = 20, color = "currentColor" }) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" width={size} height={size}>
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke={color} width={size} height={size}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M21.75 6.75v10.5a2.25 2.25 0 0 1-2.25 2.25h-15a2.25 2.25 0 0 1-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0 0 19.5 4.5h-15a2.25 2.25 0 0 0-2.25 2.25m19.5 0v.243a2.25 2.25 0 0 1-1.07 1.916l-7.5 4.615a2.25 2.25 0 0 1-2.36 0L3.32 8.91a2.25 2.25 0 0 1-1.07-1.916V6.75" />
     </svg>
   ),
   Shield: ({ size = 20, color = "currentColor" }) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" width={size} height={size}>
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke={color} width={size} height={size}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75 11.25 15 15 9.75m-3-7.036A11.959 11.959 0 0 1 3.598 6 11.99 11.99 0 0 0 3 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285Z" />
     </svg>
   ),
   Wifi: ({ size = 20, color = "currentColor" }) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" width={size} height={size}>
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke={color} width={size} height={size}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M8.288 15.038a5.25 5.25 0 0 1 7.424 0M5.106 11.856a8.25 8.25 0 0 1 13.788 0M1.924 8.674a11.25 11.25 0 0 1 20.152 0" />
     </svg>
   ),
   Tools: ({ size = 20, color = "currentColor" }) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" width={size} height={size}>
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke={color} width={size} height={size}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M11.42 15.17 17.25 21A2.652 2.652 0 0 0 21 17.25l-5.877-5.877M11.42 15.17l2.496-3.03c.317-.384.74-.626 1.208-.766M11.42 15.17l-4.655 5.653a2.548 2.548 0 1 1-3.586-3.586l6.837-5.63m5.108-.233c.55-.164 1.163-.188 1.743-.14a4.5 4.5 0 0 0 4.486-6.336l-3.276 3.277a3.004 3.004 0 0 1-2.25-2.25l3.276-3.276a4.5 4.5 0 0 0-6.336 4.486c.048.58.025 1.193-.14 1.743" />
     </svg>
   ),
   FirstAid: ({ size = 20, color = "currentColor" }) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" width={size} height={size}>
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke={color} width={size} height={size}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-3-3v6m-7.5 7.5h12a2.25 2.25 0 0 0 2.25-2.25V6.75A2.25 2.25 0 0 0 16.5 4.5h-12a2.25 2.25 0 0 0-2.25 2.25v10.5A2.25 2.25 0 0 0 4.5 19.5Z" />
     </svg>
   ),
   Gps: ({ size = 20, color = "currentColor" }) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" width={size} height={size}>
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke={color} width={size} height={size}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M15 10.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z" />
       <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 10.5c0 7.142-7.5 11.25-7.5 11.25S4.5 17.642 4.5 10.5a7.5 7.5 0 1 1 15 0Z" />
       <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v3" />
     </svg>
   ),
   Home: ({ size = 20, color = "currentColor" }) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" width={size} height={size}>
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke={color} width={size} height={size}>
       <path strokeLinecap="round" strokeLinejoin="round" d="m2.25 12 8.954-8.955c.44-.439 1.152-.439 1.591 0L21.75 12M4.5 9.75v10.125c0 .621.504 1.125 1.125 1.125H9.75v-4.875c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21h4.125c.621 0 1.125-.504 1.125-1.125V9.75M8.25 21h8.25" />
     </svg>
   ),
   Clipboard: ({ size = 20, color = "currentColor" }) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" width={size} height={size}>
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke={color} width={size} height={size}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 0 0 2.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 0 0-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 0 0 .75-.75 2.25 2.25 0 0 0-.1-.664m-5.8 0A2.251 2.251 0 0 1 13.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V8.25m0 0H4.875c-.621 0-1.125.504-1.125 1.125v11.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125V9.375c0-.621-.504-1.125-1.125-1.125H8.25ZM6.75 12h.008v.008H6.75V12Zm0 3h.008v.008H6.75V15Zm0 3h.008v.008H6.75V18Z" />
     </svg>
   ),
   Receipt: ({ size = 20, color = "currentColor" }) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" width={size} height={size}>
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke={color} width={size} height={size}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z" />
     </svg>
   ),
   Star: ({ size = 16, color = "currentColor", filled = false }) => (
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill={filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.5" width={size} height={size}>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill={filled ? color : "none"} stroke={color} strokeWidth="1.5" width={size} height={size}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M11.48 3.499a.562.562 0 0 1 1.04 0l2.125 5.111a.563.563 0 0 0 .475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 0 0-.182.557l1.285 5.385a.562.562 0 0 1-.84.61l-4.725-2.885a.562.562 0 0 0-.586 0L6.982 20.54a.562.562 0 0 1-.84-.61l1.285-5.386a.562.562 0 0 0-.182-.557l-4.204-3.602a.562.562 0 0 1 .321-.988l5.518-.442a.563.563 0 0 0 .475-.345L11.48 3.5Z" />
     </svg>
   ),
   CarPlate: ({ size = 20, color = "currentColor" }) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" width={size} height={size}>
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke={color} width={size} height={size}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M9 3.75H6.912a2.25 2.25 0 0 0-2.15 1.588L2.35 13.177a2.25 2.25 0 0 0-.1.661V18a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18v-4.162c0-.224-.034-.447-.1-.661L19.24 5.338a2.25 2.25 0 0 0-2.15-1.588H15M9 3.75V6m0-2.25h6M9 6h6M9 6v6m0 0-3 3m3-3 3 3" />
     </svg>
   ),
   Wrench: ({ size = 20, color = "currentColor" }) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" width={size} height={size}>
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke={color} width={size} height={size}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M11.42 15.17 17.25 21A2.652 2.652 0 0 0 21 17.25l-5.877-5.877M11.42 15.17l2.496-3.03c.317-.384.74-.626 1.208-.766M11.42 15.17l-4.655 5.653a2.548 2.548 0 1 1-3.586-3.586l6.837-5.63m5.108-.233c.55-.164 1.163-.188 1.743-.14a4.5 4.5 0 0 0 4.486-6.336l-3.276 3.277a3.004 3.004 0 0 1-2.25-2.25l3.276-3.276a4.5 4.5 0 0 0-6.336 4.486c.048.58.025 1.193-.14 1.743" />
     </svg>
   ),
   Money: ({ size = 20, color = "currentColor" }) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" width={size} height={size}>
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke={color} width={size} height={size}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v12m-3-2.818.879.659c1.171.879 3.07.879 4.242 0 1.172-.879 1.172-2.303 0-3.182C13.536 12.219 12.768 12 12 12c-.725 0-1.45-.22-2.003-.659-1.106-.879-1.106-2.303 0-3.182s2.9-.879 4.006 0l.415.33M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
     </svg>
   ),
   Phone: ({ size = 20, color = "currentColor" }) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" width={size} height={size}>
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke={color} width={size} height={size}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 1.5H8.25A2.25 2.25 0 0 0 6 3.75v16.5a2.25 2.25 0 0 0 2.25 2.25h7.5A2.25 2.25 0 0 0 18 20.25V3.75a2.25 2.25 0 0 0-2.25-2.25H13.5m-3 0V3h3V1.5m-3 0h3m-3 18.75h3" />
     </svg>
   ),
@@ -337,6 +348,94 @@ function DuplicateBookingModal({ onClose, onGoToProfile }) {
 }
 
 // ─────────────────────────────────────────────────────────────
+// Car Unavailable Modal (Booked by another user)
+// ─────────────────────────────────────────────────────────────
+function CarUnavailableModal({ carModel, onClose, onGoToFleet }) {
+  return (
+    <div
+      style={{
+        position: "fixed",
+        inset: 0,
+        background: "rgba(0,0,0,0.88)",
+        zIndex: 1000,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: "20px",
+        backdropFilter: "blur(4px)",
+      }}
+      onClick={onClose}
+    >
+      <div
+        style={{
+          background: "linear-gradient(135deg,#1a1a2e,#0f0f1a)",
+          border: "1px solid rgba(255,77,77,0.4)",
+          borderRadius: "20px",
+          padding: "36px 32px",
+          maxWidth: "460px",
+          width: "100%",
+          textAlign: "center",
+          fontFamily: "Quicksand,sans-serif",
+        }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div style={{ marginBottom: "16px", color: "#ff4d4d" }}>
+          <Icons.Ban size={52} color="#ff4d4d" />
+        </div>
+        <h2
+          style={{ color: "#ff4d4d", margin: "0 0 12px", fontSize: "1.3rem" }}
+        >
+          Vehicle No Longer Available
+        </h2>
+        <p
+          style={{
+            color: "rgba(255,255,255,0.7)",
+            lineHeight: "1.7",
+            marginBottom: "12px",
+            fontSize: "14px",
+          }}
+        >
+          <strong style={{ color: "#c084fc" }}>{carModel || "This vehicle"}</strong> has just been reserved by another customer for your selected dates.
+        </p>
+        <p
+          style={{
+            color: "rgba(255,255,255,0.45)",
+            lineHeight: "1.6",
+            marginBottom: "24px",
+            fontSize: "13px",
+          }}
+        >
+          Please choose a different vehicle from our fleet or select different booking dates.
+        </p>
+        <div
+          style={{
+            display: "flex",
+            gap: "12px",
+            justifyContent: "center",
+            flexWrap: "wrap",
+          }}
+        >
+          <button onClick={onGoToFleet} style={btnPrimary}>
+            <Icons.Car size={16} color="#fff" /> Choose Another Car
+          </button>
+          <button onClick={onClose} style={btnSecondary}>
+            Change Dates
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function datesOverlap(existingPickup, existingDropoff, newPickup, newDropoff) {
+  if (!existingPickup || !existingDropoff || !newPickup || !newDropoff) return false;
+  return (
+    new Date(newPickup + "T00:00:00") < new Date(existingDropoff + "T00:00:00") &&
+    new Date(newDropoff + "T00:00:00") > new Date(existingPickup + "T00:00:00")
+  );
+}
+
+// ─────────────────────────────────────────────────────────────
 // Shared button styles
 // ─────────────────────────────────────────────────────────────
 const btnPrimary = {
@@ -383,7 +482,7 @@ const receiptBadge = {
 // ─────────────────────────────────────────────────────────────
 // Booking Receipt (success screen)
 // ─────────────────────────────────────────────────────────────
-function BookingReceipt({ booking, formatPrice, onViewBookings, onHome }) {
+function BookingReceipt({ booking, formatPrice, onViewBookings, onHome, onRetryEmail }) {
   const {
     bookingId,
     carModel,
@@ -401,7 +500,33 @@ function BookingReceipt({ booking, formatPrice, onViewBookings, onHome }) {
     userName,
     userEmail,
     createdAt,
+    emailStatus,
   } = booking;
+
+  const [currentEmailStatus, setCurrentEmailStatus] = useState(emailStatus || "sent");
+  const [isRetryingEmail, setIsRetryingEmail] = useState(false);
+  const [retryMessage, setRetryMessage] = useState("");
+
+  const handleRetryEmail = async () => {
+    if (!onRetryEmail || isRetryingEmail) return;
+    setIsRetryingEmail(true);
+    setRetryMessage("");
+    try {
+      const ok = await onRetryEmail(booking);
+      if (ok) {
+        setCurrentEmailStatus("sent");
+        setRetryMessage("Confirmation email resent successfully!");
+      } else {
+        setCurrentEmailStatus("failed");
+        setRetryMessage("Email retry failed. Please try again later.");
+      }
+    } catch {
+      setCurrentEmailStatus("failed");
+      setRetryMessage("Email retry failed.");
+    } finally {
+      setIsRetryingEmail(false);
+    }
+  };
 
   const dateStr = createdAt
     ? new Date(createdAt).toLocaleString("en-IN", {
@@ -423,26 +548,8 @@ function BookingReceipt({ booking, formatPrice, onViewBookings, onHome }) {
 
       <div className="receipt_wrap">
         {/* ── Success badge ── */}
-        <div className="receipt_success_badge" style={{ textAlign: "center", marginBottom: "32px" }}>
-          {/* <div
-            className="receipt_success_icon"
-            style={{
-              width: "80px",
-              height: "80px",
-              borderRadius: "50%",
-              background:
-                "linear-gradient(135deg,rgba(34,197,94,0.2),rgba(168,85,247,0.1))",
-              border: "2px solid rgba(34,197,94,0.5)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              margin: "0 auto 16px",
-              color: "#22c55e",
-            }}
-          >
-            <Icons.Check size={40} color="#22c55e" />
-          </div> */}
-          <h1 className="qw_shine_heading" style ={{ margin: "0 0 10px" }}>Booking Request Sent!</h1>
+        <div className="receipt_success_badge" style={{ textAlign: "center", marginBottom: "24px" }}>
+          <h1 className="qw_shine_heading" style={{ margin: "0 0 10px" }}>Booking Request Sent!</h1>
           <p
             style={{
               color: "rgba(255,255,255,0.55)",
@@ -457,6 +564,77 @@ function BookingReceipt({ booking, formatPrice, onViewBookings, onHome }) {
             . You'll be notified within 60 minutes.
           </p>
         </div>
+
+        {/* ── Email Delivery Feedback ── */}
+        {currentEmailStatus === "failed" ? (
+          <div
+            style={{
+              maxWidth: "800px",
+              margin: "0 auto 24px",
+              padding: "14px 18px",
+              background: "rgba(255,165,0,0.12)",
+              border: "1px solid rgba(255,165,0,0.35)",
+              borderRadius: "14px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "14px",
+              flexWrap: "wrap",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+              <Icons.Warning size={20} color="#ffa500" />
+              <div>
+                <p style={{ margin: 0, color: "#ffa500", fontSize: "13px", fontWeight: "700" }}>
+                  Receipt email could not be delivered to {userEmail}
+                </p>
+                <p style={{ margin: "2px 0 0", color: "rgba(255,255,255,0.6)", fontSize: "12px" }}>
+                  {retryMessage || "Your booking is safely registered in our database. You can retry sending the receipt or view it in Profile."}
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={handleRetryEmail}
+              disabled={isRetryingEmail}
+              style={{
+                background: "rgba(255,165,0,0.2)",
+                border: "1px solid rgba(255,165,0,0.5)",
+                borderRadius: "8px",
+                color: "#ffa500",
+                padding: "8px 14px",
+                fontSize: "12px",
+                fontWeight: "700",
+                cursor: isRetryingEmail ? "not-allowed" : "pointer",
+                fontFamily: "Quicksand,sans-serif",
+                display: "flex",
+                alignItems: "center",
+                gap: "6px",
+              }}
+            >
+              <Icons.Refresh size={14} color="#ffa500" />
+              {isRetryingEmail ? "Retrying..." : "Retry Sending Email"}
+            </button>
+          </div>
+        ) : (
+          <div
+            style={{
+              maxWidth: "800px",
+              margin: "0 auto 24px",
+              padding: "10px 18px",
+              background: "rgba(34,197,94,0.08)",
+              border: "1px solid rgba(34,197,94,0.25)",
+              borderRadius: "14px",
+              display: "flex",
+              alignItems: "center",
+              gap: "10px",
+            }}
+          >
+            <Icons.Check size={18} color="#22c55e" />
+            <p style={{ margin: 0, color: "rgba(255,255,255,0.85)", fontSize: "13px" }}>
+              A confirmation receipt request has been sent to <strong style={{ color: "#22c55e" }}>{userEmail}</strong>.
+            </p>
+          </div>
+        )}
 
         {/* ── Receipt card ── */}
         <div className="receipt_card">
@@ -867,8 +1045,10 @@ function Payment() {
   const [bookingData, setBookingData] = useState(null);
   const [selectedAddons, setSelectedAddons] = useState([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [agreedTerms, setAgreedTerms] = useState(false);
   const [showDuplicateModal, setShowDuplicateModal] = useState(false);
   const [showOverlapModal, setShowOverlapModal] = useState(false);
+  const [showCarUnavailableModal, setShowCarUnavailableModal] = useState(false);
   const [overlapDetails, setOverlapDetails] = useState(null);
   const [completedBooking, setCompletedBooking] = useState(null);
   const [dealerInfo, setDealerInfo] = useState(null);
@@ -967,182 +1147,79 @@ function Payment() {
   const addonsTotalUSD = selectedAddons.reduce((s, a) => s + a.price * days, 0);
   const finalTotalUSD = carTotalUSD + addonsTotalUSD;
 
+  // ── Retry sending email helper ──
+  async function handleRetryEmail(booking) {
+    return await retryBookingEmail(booking);
+  }
+
   // ── Confirm booking ────────────────────────────────────────
   async function handleConfirm(e) {
     e.preventDefault();
     if (isSubmitting) return;
 
+    if (!agreedTerms) {
+      alert("Please tick the box to accept the Terms of Service, Privacy Policy and Cancellation and Refund Policy.");
+      return;
+    }
     if (!formData.phone) {
       alert("Please add your phone number in your profile first.");
       return;
     }
     if (!selectedCar || !bookingData) {
-      alert("Booking data missing. Please start again.");
+      alert("Booking data missing. Please start again from the Booking page.");
+      return;
+    }
+    if (!user?.uid || !user?.email) {
+      alert("Your sign-in session is still loading. Please sign in again and retry.");
+      navigate("/signin");
       return;
     }
 
     setIsSubmitting(true);
 
     try {
-      // ── 1. Conflict checks ────────────────────────────────
-      const snap = await getDocs(
-        query(
-          collection(db, "bookings"),
-          where("userId", "==", user.uid),
-          where("status", "in", ["confirmed", "on_hold", "pending_approval"]),
-        ),
-      );
+      // Keep proof of what the customer accepted and when (never blocks the booking).
+      try {
+        await setDoc(
+          doc(db, "users", user.email),
+          { lastBookingTermsAcceptedAt: new Date().toISOString(), termsVersion: TERMS_VERSION },
+          { merge: true },
+        );
+      } catch (termsErr) {
+        console.warn("Could not save terms acceptance:", termsErr);
+      }
 
-      const newPickup = new Date(bookingData.pickupDate);
-      const newDropoff = new Date(bookingData.dropoffDate);
-      let hasDuplicate = false;
-      let hasOverlap = false;
-      let overlapInfo = null;
-
-      snap.forEach((doc) => {
-        const b = doc.data();
-        if (!b.pickupDate || !b.dropoffDate) return;
-        const ep = new Date(b.pickupDate);
-        const ed = new Date(b.dropoffDate);
-        if (newPickup < ed && newDropoff > ep) {
-          if (b.carId === selectedCar.id) {
-            hasDuplicate = true;
-          } else {
-            hasOverlap = true;
-            overlapInfo = {
-              carModel: b.carModel,
-              pickup: b.pickup,
-              dropoff: b.dropoff,
-              pickupDate: b.pickupDate,
-              dropoffDate: b.dropoffDate,
-            };
-          }
-        }
+      const res = await createAtomicBooking({
+        user,
+        selectedCar,
+        bookingData: { ...bookingData, termsAcceptedAt: new Date().toISOString(), termsVersion: TERMS_VERSION },
+        selectedAddons,
+        paymentMethod,
+        currencyContext: { currency, symbol, rates },
       });
 
-      if (hasDuplicate) {
-        setShowDuplicateModal(true);
-        setIsSubmitting(false);
-        return;
-      }
-      if (hasOverlap) {
-        setShowOverlapModal(true);
-        setOverlapDetails(overlapInfo);
-        setIsSubmitting(false);
-        return;
-      }
-
-      // A car should always carry the dealerId of the subcollection it
-      // lives under (dealers/{dealerId}/cars/{carId}) — if it's missing
-      // here, something upstream (car listing/fetch) failed to attach it.
-      // Block the booking instead of silently creating one no dealer can
-      // ever see or act on.
-      if (!selectedCar.dealerId) {
-        alert(
-          "This car listing is missing dealer information and can't be booked right now. Please go back to Fleet and try selecting the car again, or contact support if this keeps happening.",
-        );
-        setIsSubmitting(false);
+      if (!res.success) {
+        if (res.code === "DUPLICATE_USER_BOOKING") {
+          setShowDuplicateModal(true);
+        } else if (res.code === "OVERLAP_USER_BOOKING") {
+          setOverlapDetails(res.details);
+          setShowOverlapModal(true);
+        } else if (res.code === "CAR_BOOKED_BY_OTHER") {
+          setShowCarUnavailableModal(true);
+        } else {
+          alert(res.error || "Failed to complete booking.");
+        }
         return;
       }
 
-      // ── 2. Create booking ─────────────────────────────────
-      const bookingId = "QW-" + Date.now();
-      const approvalDeadline = new Date(Date.now() + 60 * 60 * 1000);
-      const now = new Date();
-
-      const newBooking = {
-        bookingId,
-        userId: user.uid,
-        userEmail: user.email,
-        userName: user.displayName,
-        carId: selectedCar.id,
-        carModel: selectedCar.model,
-        carImage: selectedCar.image || "",
-        dealerId: selectedCar.dealerId,
-        dealerName: dealerInfo?.businessName || null,
-        pickup: bookingData.pickup,
-        dropoff: bookingData.dropoff,
-        pickupDate: bookingData.pickupDate,
-        dropoffDate: bookingData.dropoffDate,
-        days,
-        tripType: bookingData.tripType || "One Way",
-        total: finalTotalUSD,
-        carTotal: carTotalUSD,
-        addonsTotal: addonsTotalUSD,
-        // Locked in at booking time: what the customer actually saw/agreed
-        // to pay, in their currency, plus the exact rate used to get there.
-        // `total` above stays the canonical USD ledger amount forever —
-        // these are for honest display later (dealer payout view, receipts,
-        // emails), so they don't silently drift if exchange rates move
-        // between now and whenever someone looks at this booking again.
-        totalDisplayed: Math.round(convertPrice(finalTotalUSD) * 100) / 100,
-        exchangeRateAtBooking: rates?.[currency]?.rate || 1,
-        addons: selectedAddons,
-        paymentMethod,
-        paymentStatus: "pay_at_pickup",
-        status: "pending_approval",
-        approvalDeadline,
-        currency,
-        currencySymbol: symbol,
-        date: now.toLocaleDateString(),
-        createdAt: now,
-        pickupLocation: bookingData.pickup,
-
-        // Phase 2: Enhanced Car Details
-        carNumberPlate: selectedCar.numberPlate || "",
-        carSafetyRating: selectedCar.safetyRating || 0,
-        carEmergencyKit: selectedCar.emergencyKit || false,
-        carGpsAvailable: selectedCar.gpsAvailable || false,
-        carInsuranceInfo: selectedCar.insuranceInfo || "",
-        carRcBook: selectedCar.rcBook || "",
-        carPucCertificate: selectedCar.pucCertificate || "",
-        carLastServiceDate: selectedCar.lastServiceDate || "",
-        carTransmission: selectedCar.transmission || "",
-        carFuel: selectedCar.fuel || "",
-        carSeats: selectedCar.seats || 5,
-        carBags: selectedCar.bags || "",
-        carType: selectedCar.type || "",
-      };
-
-      await addDoc(collection(db, "bookings"), newBooking);
-
-      // ── 3. Send email ─────────────────────────────────────
-      try {
-        await sendBookingReceipt({
-          name: user.displayName,
-          email: user.email,
-          carModel: selectedCar.model,
-          pickup: bookingData.pickup,
-          dropoff: bookingData.dropoff,
-          pickupDate: bookingData.pickupDate,
-          dropoffDate: bookingData.dropoffDate,
-          days,
-          tripType: bookingData.tripType || "One Way",
-          addons: selectedAddons,
-          carTotal: carTotalUSD,
-          addonsTotal: addonsTotalUSD,
-          total: finalTotalUSD,
-          bookingId,
-          paymentMethod,
-          currency,
-          currencySymbol: symbol,
-        });
-      } catch (emailErr) {
-        console.error("Email failed (non-blocking):", emailErr);
-      }
-
-      // ── 4. Cleanup & show receipt ─────────────────────────
+      // Cleanup localStorage prefill
       localStorage.removeItem("selectedCar");
       localStorage.removeItem("bookingData");
       localStorage.removeItem("selectedAddons");
 
-      setCompletedBooking({
-        ...newBooking,
-        carImage: selectedCar.image,
-        createdAt: now,
-      });
+      setCompletedBooking(res.booking);
     } catch (err) {
-      console.error("Booking error:", err);
+      console.error("Unexpected booking error:", err);
       alert("Failed to complete booking. Please try again.");
     } finally {
       setIsSubmitting(false);
@@ -1155,6 +1232,7 @@ function Payment() {
       <BookingReceipt
         booking={completedBooking}
         formatPrice={formatPrice}
+        onRetryEmail={handleRetryEmail}
         onViewBookings={() =>
           navigate("/profile", { state: { tab: "bookings" } })
         }
@@ -1194,6 +1272,19 @@ function Payment() {
           onGoToProfile={() => {
             setShowOverlapModal(false);
             navigate("/profile", { state: { tab: "bookings" } });
+          }}
+        />
+      )}
+      {showCarUnavailableModal && (
+        <CarUnavailableModal
+          carModel={selectedCar?.model}
+          onClose={() => {
+            setShowCarUnavailableModal(false);
+            navigate("/booking");
+          }}
+          onGoToFleet={() => {
+            setShowCarUnavailableModal(false);
+            navigate("/fleet");
           }}
         />
       )}
@@ -1583,12 +1674,6 @@ function Payment() {
           <Icons.Tools size={16} color="#c084fc" />
           Add-ons
         </h3>
-        {/* <p style={{
-          margin: "0px 0px 10px",
-          color: "rgba(255,255,255,0.5)",
-          fontSize: "12px",
-
-        }}>Select any addon you'd like to include</p> */}
         <div className="payment_addons_vertical">
           {addonsList.map((addon) => {
             const isSelected = selectedAddons.some(
@@ -1652,14 +1737,33 @@ function Payment() {
       </div>
     </div>
 
+    {/* Terms: the Confirm button stays off until this is ticked */}
+    <label
+      style={{
+        display: "flex", gap: "10px", alignItems: "flex-start",
+        margin: "14px 0 12px", fontSize: "12.5px", lineHeight: 1.6,
+        color: "rgba(255,255,255,0.7)", cursor: "pointer",
+      }}
+    >
+      <input
+        type="checkbox"
+        checked={agreedTerms}
+        onChange={(e) => setAgreedTerms(e.target.checked)}
+        style={{ marginTop: "3px", width: "16px", height: "16px", cursor: "pointer", flexShrink: 0 }}
+      />
+      <span>
+        I have read and agree to the <a href="/terms" target="_blank" rel="noreferrer" style={{ color: "#c084fc" }}>Terms of Service</a>, the <a href="/privacy" target="_blank" rel="noreferrer" style={{ color: "#c084fc" }}>Privacy Policy</a> and the <a href="/cancellation-policy" target="_blank" rel="noreferrer" style={{ color: "#c084fc" }}>Cancellation and Refund Policy</a>, including the cancellation, late-return and deposit rules.
+      </span>
+    </label>
+
     {/* Confirm button */}
     <button
       className={`confirm_btn btn ${isSubmitting ? "loading" : ""}`}
       onClick={handleConfirm}
-      disabled={isSubmitting || !formData.phone}
+      disabled={isSubmitting || !formData.phone || !agreedTerms}
       style={{
-        opacity: !formData.phone ? 0.5 : 1,
-        cursor: !formData.phone ? "not-allowed" : "pointer",
+        opacity: !formData.phone || !agreedTerms ? 0.5 : 1,
+        cursor: !formData.phone || !agreedTerms ? "not-allowed" : "pointer",
       }}
     >
       {isSubmitting ? (

@@ -50,6 +50,14 @@ export default function LiveNavigation({
   pickupAddress = "",
   dropoffAddress = "",
   onProgressChange,
+  // Optional {lat, lng, name}: when set (e.g. "Route to dealer") the route runs from the
+  // person's CURRENT location to this place instead of pickup -> dropoff.
+  routeTarget = null,
+  // Where the route starts instead of the pickup address: the person's location (route to
+  // the dealer) or the dealer's location (the real trip route).
+  originOverride = null,
+  // true = the parent is still working out the route inputs; compute nothing yet.
+  hold = false,
 }) {
   const [, setUserLocation] = useState(null);
   const [directionsData, setDirectionsData] = useState(null);
@@ -59,6 +67,7 @@ export default function LiveNavigation({
   const [progress, setProgress] = useState(0);
   const [activeTab, setActiveTab] = useState("navigation");
   const [isTracking, setIsTracking] = useState(false);
+  const [trackingError, setTrackingError] = useState(null);
   const [loadingDirections, setLoadingDirections] = useState(true);
   const [routeOrigin, setRouteOrigin] = useState({
     lat: 0,
@@ -71,8 +80,15 @@ export default function LiveNavigation({
     name: "Loading...",
   });
   const watchRef = useRef(null);
+  // Counts route set-ups, so a slow OUT-OF-DATE answer can never overwrite a newer route.
+  const initReq = useRef(0);
+  // Identifies WHICH route is wanted right now; an answer for a different one is dropped.
+  const navKey = `${routeTarget ? `t:${routeTarget.lat},${routeTarget.lng}` : "trip"}|${originOverride ? `o:${originOverride.lat},${originOverride.lng}` : "-"}`;
+  const navKeyRef = useRef(navKey);
+  navKeyRef.current = navKey;
 
   useEffect(() => {
+    if (hold) return undefined; // the parent is still working out where the route starts
     let mounted = true;
     let attempts = 0;
     const maxAttempts = 30; // 15 seconds total
@@ -117,7 +133,7 @@ export default function LiveNavigation({
     // booking's pickup/dropoff addresses actually change — adding it here
     // would restart the Maps-readiness poll on every render instead.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pickupAddress, dropoffAddress]);
+  }, [pickupAddress, dropoffAddress, routeTarget?.lat, routeTarget?.lng, hold, originOverride?.lat, originOverride?.lng]);
 
   // Geocode an address string to coordinates
   async function geocodeAddress(address) {
@@ -141,6 +157,8 @@ export default function LiveNavigation({
   }
 
   async function initNavigation() {
+    const reqId = ++initReq.current;
+    const myKey = navKey;
     setLoadingDirections(true);
 
     try {
@@ -152,6 +170,7 @@ export default function LiveNavigation({
       } catch {
         console.warn("GPS not available");
       }
+      if (reqId !== initReq.current || myKey !== navKeyRef.current) return; // out of date
 
       // Geocode pickup and dropoff addresses from booking
       let originCoords = {
@@ -165,6 +184,23 @@ export default function LiveNavigation({
         name: dropoffAddress?.split(",")[0] || "Dropoff",
       };
 
+      if (routeTarget) {
+        // "Route to ...": start from where the person is right now (fall back to the
+        // booking's pickup address only if the location is not available).
+        if (originOverride) {
+          originCoords = { lat: originOverride.lat, lng: originOverride.lng, name: originOverride.name || "Current location" };
+        } else if (location && Number.isFinite(location.lat) && Number.isFinite(location.lng)) {
+          originCoords = { lat: location.lat, lng: location.lng, name: "Current location" };
+        } else if (pickupAddress) {
+          const geocoded = await geocodeAddress(pickupAddress);
+          if (geocoded) originCoords = geocoded;
+        }
+        destCoords = {
+          lat: routeTarget.lat,
+          lng: routeTarget.lng,
+          name: routeTarget.name || "Destination",
+        };
+      } else {
       if (pickupAddress) {
         const geocoded = await geocodeAddress(pickupAddress);
         if (geocoded) {
@@ -184,6 +220,13 @@ export default function LiveNavigation({
           console.warn("Could not geocode dropoff, using name only");
         }
       }
+
+        // The real trip starts where the car is collected: the dealer, not the booking's city.
+        if (originOverride) {
+          originCoords = { lat: originOverride.lat, lng: originOverride.lng, name: originOverride.name || "Dealer" };
+        }
+      }
+      if (reqId !== initReq.current || myKey !== navKeyRef.current) return; // out of date
 
       setRouteOrigin(originCoords);
       setRouteDest(destCoords);
@@ -208,6 +251,7 @@ export default function LiveNavigation({
             },
           },
           (result, status) => {
+            if (reqId !== initReq.current || myKey !== navKeyRef.current) return; // out of date: ignore
             if (status === "OK") {
               console.log(
                 "LiveNavigation: Directions fetched successfully!",
@@ -307,6 +351,11 @@ export default function LiveNavigation({
               console.error("Directions request failed:", status);
               handleDirectionsFallback(originCoords, destCoords);
             }
+            // service.route() is callback-based, not awaited — this has to
+            // live inside the callback so the refresh button stays disabled
+            // until the request actually resolves, instead of clearing the
+            // moment service.route() is *called*.
+            setLoadingDirections(false);
           },
         );
       } else {
@@ -314,6 +363,7 @@ export default function LiveNavigation({
           "Cannot fetch directions - missing coordinates or Google Maps",
         );
         handleDirectionsFallback(originCoords, destCoords);
+        setLoadingDirections(false);
       }
     } catch (error) {
       console.error("Navigation init error:", error);
@@ -321,9 +371,8 @@ export default function LiveNavigation({
         { lat: 0, lng: 0, name: pickupAddress || "Pickup" },
         { lat: 0, lng: 0, name: dropoffAddress || "Dropoff" },
       );
+      setLoadingDirections(false);
     }
-
-    setLoadingDirections(false);
   }
 
   // Fallback when directions API fails
@@ -393,6 +442,7 @@ export default function LiveNavigation({
 
     if (!navigator.geolocation) {
       console.warn("Geolocation not supported by this browser.");
+      setTrackingError("GPS isn't supported on this device/browser.");
       return;
     }
 
@@ -400,6 +450,7 @@ export default function LiveNavigation({
     // Mirrors the working approach already in RouteMap.jsx: watch real
     // position, compute real remaining distance against the geocoded
     // destination, derive progress % and a recalculated ETA from that.
+    setTrackingError(null);
     setIsTracking(true);
     watchRef.current = navigator.geolocation.watchPosition(
       (position) => {
@@ -446,7 +497,19 @@ export default function LiveNavigation({
           }
         }
       },
-      (error) => console.warn("GPS tracking error:", error.message),
+      (error) => {
+        console.warn("GPS tracking error:", error.message);
+        if (watchRef.current) navigator.geolocation.clearWatch(watchRef.current);
+        watchRef.current = null;
+        setIsTracking(false);
+        setTrackingError(
+          error.code === 1
+            ? "Location access denied. Enable GPS permission in your browser settings to track live."
+            : error.code === 3
+              ? "GPS signal timed out. Try again in an open area."
+              : "Couldn't get your location. Please try again.",
+        );
+      },
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 },
     );
   }
@@ -710,6 +773,23 @@ export default function LiveNavigation({
             </button>
           </div>
 
+          {trackingError && (
+            <div
+              style={{
+                padding: "8px 12px",
+                marginBottom: "14px",
+                borderRadius: "8px",
+                background: "rgba(239,68,68,0.08)",
+                border: "1px solid rgba(239,68,68,0.2)",
+                color: "#ef4444",
+                fontSize: "11px",
+                fontFamily: "Quicksand, sans-serif",
+              }}
+            >
+              ⚠️ {trackingError}
+            </div>
+          )}
+
           {/* Progress Bar */}
           <div style={{ marginBottom: "14px" }}>
             <div
@@ -746,7 +826,7 @@ export default function LiveNavigation({
           </div>
 
           {/* Toll Alerts Component - FIXED: Pass pickup/dropoff as strings */}
-          {pickupAddress && dropoffAddress && (
+          {pickupAddress && dropoffAddress && !routeTarget && (
             <div style={{ marginBottom: "14px" }}>
               <TollAlerts pickup={pickupAddress} dropoff={dropoffAddress} />
             </div>

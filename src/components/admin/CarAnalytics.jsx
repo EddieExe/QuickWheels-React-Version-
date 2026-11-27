@@ -3,6 +3,8 @@ import { useState, useEffect, useMemo, useRef } from "react";
 import { collection, getDocs } from "firebase/firestore";
 import { db } from "../../firebase";
 import { useDateRange } from "../../context/DateRangeContext";
+import useMoney from "../../hooks/useMoney";
+import { bookingRevenueUsd, sumRevenueUsd, countRevenueBookings, revenueDate, isRevenueBooking } from "../../utils/revenueUtils";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -16,15 +18,11 @@ function toDate(val) {
   return new Date(val);
 }
 
-function fmt(n, prefix = "₹") {
-  if (n >= 100000) return `${prefix}${(n / 100000).toFixed(1)}L`;
-  if (n >= 1000)   return `${prefix}${(n / 1000).toFixed(1)}K`;
-  return `${prefix}${n.toFixed(0)}`;
-}
 
 // ── Main Component ────────────────────────────────────────────────────────────
 
 export default function CarAnalytics({ bookings = [], dealers = [], externalSearch, externalSortBy }) {
+  const { money } = useMoney();
   const { startDate, endDate, filterByRange } = useDateRange();
 
   const [allCars, setAllCars]         = useState([]);
@@ -99,23 +97,26 @@ export default function CarAnalytics({ bookings = [], dealers = [], externalSear
       const bookedDays = activeBookings.reduce((s, b) => s + (b.days || 0), 0);
       const utilization = Math.min(100, Math.round((bookedDays / rangeDays) * 100));
 
-      const grossRevenue  = activeBookings.reduce((s, b) => s + (b.total || 0), 0);
-      const revenuePerDay = bookedDays > 0 ? grossRevenue / bookedDays : 0;
+      // Revenue = trips that really started (same rule as the dealer screens), dated by pickup.
+      const revenueBookings = activeBookings.filter(isRevenueBooking);
+      const revenueDays = revenueBookings.reduce((s, b) => s + (b.days || 0), 0);
+      const grossRevenue  = sumRevenueUsd(revenueBookings);
+      const revenuePerDay = revenueDays > 0 ? grossRevenue / revenueDays : 0;
       const revenuePerAvailableDay = grossRevenue / rangeDays;
 
       const byMonth = {};
-      activeBookings.forEach(b => {
-        const d = toDate(b.createdAt);
+      revenueBookings.forEach(b => {
+        const d = revenueDate(b);
         if (!d) return;
         const key = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`;
-        byMonth[key] = (byMonth[key] || 0) + (b.total || 0);
+        byMonth[key] = (byMonth[key] || 0) + bookingRevenueUsd(b);
       });
       const monthEntries = Object.entries(byMonth).sort((a,b) => b[1] - a[1]);
       const bestMonth    = monthEntries[0]?.[0] ?? null;
       const worstMonth   = monthEntries[monthEntries.length - 1]?.[0] ?? null;
 
       const idleDays = Math.max(0, rangeDays - bookedDays);
-      const avgBookingValue = activeBookings.length > 0 ? grossRevenue / activeBookings.length : 0;
+      const avgBookingValue = revenueBookings.length > 0 ? grossRevenue / revenueBookings.length : 0;
 
       return {
         ...car,
@@ -203,13 +204,13 @@ export default function CarAnalytics({ bookings = [], dealers = [], externalSear
           },
           { 
             label: "Fleet Revenue", 
-            value: fmt(summary.totalRevenue), 
+            value: money(summary.totalRevenue, { compact: true }), 
             color: "#22c55e", 
             icon: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg> 
           },
           { 
             label: "Lost (Idle)", 
-            value: fmt(summary.totalLost), 
+            value: money(summary.totalLost, { compact: true }), 
             color: "#ef4444", 
             icon: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"></polyline><polyline points="17 18 23 18 23 12"></polyline></svg> 
           },
@@ -365,7 +366,7 @@ export default function CarAnalytics({ bookings = [], dealers = [], externalSear
                     {/* Revenue */}
                     <div className="car-revenue">
                       <p style={{ margin:0, color:"#22c55e", fontWeight:"800", fontSize:"16px" }}>
-                        {fmt(car.grossRevenue)}
+                        {money(car.grossRevenue, { compact: true })}
                       </p>
                       <p style={{ margin:"2px 0 0", color:"rgba(255,255,255,0.3)", fontSize:"10px", fontWeight:"700" }}>
                         {car.activeBookings} bookings
@@ -406,18 +407,18 @@ export default function CarAnalytics({ bookings = [], dealers = [], externalSear
 
                       {/* Revenue breakdown */}
                       <MetricBox title="Revenue Breakdown" color="#22c55e">
-                        <Row label="Gross Revenue"         value={fmt(car.grossRevenue)} color="#22c55e" />
-                        <Row label="Revenue / Booked Day"  value={fmt(car.revenuePerDay)} />
-                        <Row label="Revenue / Available Day" value={fmt(car.revenuePerAvailableDay)} />
-                        <Row label="Avg per Booking"       value={fmt(car.avgBookingValue)} />
-                        <Row label="Daily Rate (listed)"   value={fmt(car.dailyRate)} />
+                        <Row label="Gross Revenue"         value={money(car.grossRevenue, { compact: true })} color="#22c55e" />
+                        <Row label="Revenue / Booked Day"  value={money(car.revenuePerDay, { compact: true })} />
+                        <Row label="Revenue / Available Day" value={money(car.revenuePerAvailableDay, { compact: true })} />
+                        <Row label="Avg per Booking"       value={money(car.avgBookingValue, { compact: true })} />
+                        <Row label="Daily Rate (listed)"   value={money(car.dailyRate, { compact: true })} />
                       </MetricBox>
 
                       {/* Opportunity cost */}
                       <MetricBox title="Opportunity Cost" color="#ef4444">
-                        <Row label="Potential Revenue"  value={fmt(car.potentialRevenue)} />
-                        <Row label="Actual Revenue"     value={fmt(car.grossRevenue)} color="#22c55e" />
-                        <Row label="Lost (idle days)"   value={fmt(car.lostRevenue)}   color="#ef4444" />
+                        <Row label="Potential Revenue"  value={money(car.potentialRevenue, { compact: true })} />
+                        <Row label="Actual Revenue"     value={money(car.grossRevenue, { compact: true })} color="#22c55e" />
+                        <Row label="Lost (idle days)"   value={money(car.lostRevenue, { compact: true })}   color="#ef4444" />
                         <Row label="Best Month"  value={car.bestMonth  ?? "—"} color="#22c55e" />
                         <Row label="Worst Month" value={car.worstMonth ?? "—"} color="#ef4444" />
                       </MetricBox>
@@ -467,6 +468,7 @@ function Row({ label, value, color = "rgba(255,255,255,0.75)" }) {
 }
 
 function Recommendation({ car }) {
+  const { money } = useMoney();
   let msg = null;
   let color = "#4ce3f7";
   let icon = null;
@@ -488,7 +490,7 @@ function Recommendation({ car }) {
     color = "#ef4444";
     icon = <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"></line></svg>;
   } else {
-    msg = `${car.model} has low utilization (${car.utilization}%). Estimated lost revenue: ₹${car.lostRevenue.toFixed(0)} for idle days.`;
+    msg = `${car.model} has low utilization (${car.utilization}%). Estimated lost revenue: ${money(car.lostRevenue)} for idle days.`;
     color = "#ef4444";
     icon = <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"></polyline><polyline points="17 18 23 18 23 12"></polyline></svg>;
   }

@@ -59,25 +59,65 @@ const CAR_MARKER_ICON = {
   anchor: { x: 20, y: 20 },
 };
 
-export default function RouteMap({ pickup, dropoff, routeTarget = null, onResetRoute, progress = 0 }) {
+export default function RouteMap({
+  pickup,
+  dropoff,
+  routeTarget = null,
+  onResetRoute,
+  progress = 0,
+  // Where the route starts when it is NOT the booking's pickup city: the person's location
+  // ("route to dealer") or the dealer's location (the real trip route).
+  originOverride = null,
+  // true = the parent is still working out the route inputs; draw nothing yet.
+  hold = false,
+  // { label, title, onClick }: the toggle button (Trip route <-> Route to dealer).
+  routeToggle = null,
+}) {
   const [userLocation, setUserLocation] = useState(null);
   const [carPosition, setCarPosition] = useState(null);
   const [directionsResult, setDirectionsResult] = useState(null);
   const [showTraffic, setShowTraffic] = useState(true);
   const [showInfoWindow, setShowInfoWindow] = useState(false);
   const [isTracking, setIsTracking] = useState(false);
+  const [trackingError, setTrackingError] = useState(null);
   const [mapReady, setMapReady] = useState(false);
+  // Has the browser answered the "where are you?" question yet (found it OR failed)?
+  const [locationReady, setLocationReady] = useState(false);
+  // Counts route requests so a slow, OUT-OF-DATE answer can never overwrite a newer route.
+  const routeReq = useRef(0);
+  // Identifies WHICH route is wanted right now; an answer for a different one is dropped.
+  const routeKey = `${routeTarget ? `t:${routeTarget.lat},${routeTarget.lng}` : "trip"}|${originOverride ? `o:${originOverride.lat},${originOverride.lng}` : "-"}`;
+  const routeKeyRef = useRef(routeKey);
+  routeKeyRef.current = routeKey;
+  // The button that switches between the trip route and the route to the dealer.
+  const toggle =
+    routeToggle ||
+    (routeTarget
+      ? { label: "Trip route", title: `Return to ${pickup?.split(",")[0] || "pickup"} to ${dropoff?.split(",")[0] || "dropoff"}`, onClick: onResetRoute }
+      : null);
   const [routeInfo, setRouteInfo] = useState({
     totalDistance: "-- km",
     eta: "--",
     remainingDistance: "-- km",
     currentLocation: "Getting location...",
-    progressPercent: 0,
   });
 
   const trackingRef = useRef(null);
   const mapRef = useRef(null);
   const destinationRef = useRef(FALLBACK.dropoff); // Store resolved destination for live tracking
+  // Original route's distance/duration (meters / seconds), captured once
+  // when directions are fetched — used to derive an average speed so ETA
+  // can be re-estimated from the shrinking remaining distance during live
+  // tracking, instead of staying frozen at the full-route estimate.
+  const routeStatsRef = useRef(null);
+
+  function formatDuration(totalSeconds) {
+    const s = Math.max(0, Math.round(totalSeconds));
+    const h = Math.floor(s / 3600);
+    const m = Math.round((s % 3600) / 60);
+    if (h > 0) return `${h} hr ${m} min`;
+    return `${m} min`;
+  }
 
   // ── Geocode address to coordinates ──
   async function geocodeAddress(address) {
@@ -100,11 +140,16 @@ export default function RouteMap({ pickup, dropoff, routeTarget = null, onResetR
 
   async function fetchRoute() {
     if (!window.google?.maps) return;
+    const reqId = ++routeReq.current;
+    const myKey = routeKey;
 
     const pickupCoords = await geocodeAddress(pickup);
     const dropoffCoords = await geocodeAddress(dropoff);
+    if (reqId !== routeReq.current || myKey !== routeKeyRef.current) return; // out of date
 
-    const origin = routeTarget ? (userLocation || pickupCoords || FALLBACK.pickup) : (pickupCoords || FALLBACK.pickup);
+    const origin =
+      originOverride ||
+      (routeTarget ? (userLocation || pickupCoords || FALLBACK.pickup) : (pickupCoords || FALLBACK.pickup));
     const destination = routeTarget || dropoffCoords || FALLBACK.dropoff;
 
     destinationRef.current = destination; // Store for live tracking
@@ -127,15 +172,20 @@ export default function RouteMap({ pickup, dropoff, routeTarget = null, onResetR
         },
       },
       (result, status) => {
+        if (reqId !== routeReq.current || myKey !== routeKeyRef.current) return; // out of date: ignore
         if (status === "OK") {
           setDirectionsResult(result);
           const leg = result.routes[0].legs[0];
+          const durationSeconds = leg.duration_in_traffic?.value || leg.duration.value;
+          routeStatsRef.current = {
+            distanceMeters: leg.distance.value,
+            durationSeconds,
+          };
           setRouteInfo({
             totalDistance: leg.distance.text,
             eta: leg.duration_in_traffic?.text || leg.duration.text,
             remainingDistance: leg.distance.text,
-            currentLocation: leg.start_address || (routeTarget ? "Current location" : pickup) || "Pickup",
-            progressPercent: 0,
+            currentLocation: (originOverride && originOverride.name) || leg.start_address || (routeTarget ? "Current location" : pickup) || "Pickup",
           });
         } else {
           console.error("Directions failed:", status);
@@ -153,6 +203,8 @@ export default function RouteMap({ pickup, dropoff, routeTarget = null, onResetR
         setCarPosition(location);
       } catch (error) {
         console.error("Location error:", error);
+      } finally {
+        setLocationReady(true);
       }
     })();
 
@@ -164,7 +216,9 @@ export default function RouteMap({ pickup, dropoff, routeTarget = null, onResetR
 
   // ── Step 2: Map ready → geocode & fetch route ──
   useEffect(() => {
-    if (mapReady && pickup && dropoff) {
+    // A route to a chosen destination starts from the person's CURRENT location, so wait
+    // until we know it (or know we cannot get it) instead of starting from the pickup city.
+    if (mapReady && pickup && dropoff && !hold && (originOverride || !routeTarget || locationReady)) {
       fetchRoute();
     }
     // fetchRoute is intentionally omitted: it's redefined every render
@@ -172,7 +226,7 @@ export default function RouteMap({ pickup, dropoff, routeTarget = null, onResetR
     // specific values change — adding it here would re-fetch on every
     // render instead.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mapReady, pickup, dropoff, routeTarget, userLocation]);
+  }, [mapReady, pickup, dropoff, routeTarget, userLocation, locationReady, hold, originOverride?.lat, originOverride?.lng]);
 
   // ── Map callbacks ──
   const onMapLoad = useCallback((map) => {
@@ -194,7 +248,11 @@ export default function RouteMap({ pickup, dropoff, routeTarget = null, onResetR
       return;
     }
 
-    if (!navigator.geolocation) return;
+    if (!navigator.geolocation) {
+      setTrackingError("GPS isn't supported on this device/browser.");
+      return;
+    }
+    setTrackingError(null);
     setIsTracking(true);
 
     trackingRef.current = navigator.geolocation.watchPosition(
@@ -207,23 +265,44 @@ export default function RouteMap({ pickup, dropoff, routeTarget = null, onResetR
 
         if (directionsResult && window.google?.maps?.geometry) {
           const dest = destinationRef.current;
-          const totalDist = directionsResult.routes[0].legs[0].distance.value;
           const remaining =
             google.maps.geometry.spherical.computeDistanceBetween(
               new google.maps.LatLng(newPos.lat, newPos.lng),
               new google.maps.LatLng(dest.lat, dest.lng),
             );
-          const pct = Math.round((1 - remaining / totalDist) * 100);
+
+          // Re-estimate ETA from the shrinking remaining distance using the
+          // original route's average speed (distance/duration). Avoids
+          // firing a new DirectionsService request on every GPS tick while
+          // keeping ETA in sync with the left panel instead of staying
+          // frozen at the initial full-route estimate.
+          const stats = routeStatsRef.current;
+          const etaText =
+            stats && stats.distanceMeters > 0
+              ? formatDuration((remaining / stats.distanceMeters) * stats.durationSeconds)
+              : undefined;
 
           setRouteInfo((prev) => ({
             ...prev,
             remainingDistance: `${Math.round(remaining / 100) / 10} km`,
             currentLocation: `${newPos.lat.toFixed(4)}, ${newPos.lng.toFixed(4)}`,
-            progressPercent: Math.max(0, Math.min(100, pct)),
+            eta: etaText || prev.eta,
           }));
         }
       },
-      (error) => console.warn("GPS error:", error.message),
+      (error) => {
+        console.warn("GPS error:", error.message);
+        navigator.geolocation?.clearWatch(trackingRef.current);
+        trackingRef.current = null;
+        setIsTracking(false);
+        setTrackingError(
+          error.code === 1
+            ? "Location access denied. Enable GPS permission in your browser settings to track live."
+            : error.code === 3
+              ? "GPS signal timed out. Try again in an open area."
+              : "Couldn't get your location. Please try again.",
+        );
+      },
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 },
     );
   }
@@ -262,10 +341,10 @@ export default function RouteMap({ pickup, dropoff, routeTarget = null, onResetR
           >
             {ICONS.traffic} Traffic
           </button>
-          {routeTarget && (
+          {toggle && (
             <button
-              onClick={onResetRoute}
-              title={`Return to ${pickup?.split(",")[0] || "pickup"} → ${dropoff?.split(",")[0] || "dropoff"}`}
+              onClick={toggle.onClick}
+              title={toggle.title}
               style={{
                 padding: "4px 10px",
                 borderRadius: "6px",
@@ -281,7 +360,7 @@ export default function RouteMap({ pickup, dropoff, routeTarget = null, onResetR
                 gap: "5px",
               }}
             >
-              {ICONS.undo} Trip route
+              {ICONS.undo} {toggle.label}
             </button>
           )}
           <button
@@ -307,6 +386,23 @@ export default function RouteMap({ pickup, dropoff, routeTarget = null, onResetR
           </button>
         </div>
       </div>
+
+      {trackingError && (
+        <div
+          style={{
+            margin: "0 16px 8px",
+            padding: "6px 10px",
+            borderRadius: "8px",
+            background: "rgba(239,68,68,0.08)",
+            border: "1px solid rgba(239,68,68,0.2)",
+            color: "#ef4444",
+            fontSize: "11px",
+            fontFamily: "Quicksand, sans-serif",
+          }}
+        >
+          ⚠️ {trackingError}
+        </div>
+      )}
 
       <div className="tdb-route-pill">
         <span className="tdb-pin tdb-pin-a">A</span>

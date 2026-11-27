@@ -21,6 +21,7 @@ import { db } from "../firebase";
 import {
   AUTO_TRANSITION_RULES,
   BOOKING_STATUS,
+  LEGACY_ACTIVE_STATUS,
   minutesUntilNextTransition,
 } from "../utils/statusTransitions";
 import {
@@ -30,13 +31,22 @@ import {
 import { notify } from "../utils/notificationService";
 import { sendAutoConfirmEmail } from "../utils/emailService";
 import { logSystemEvent } from "../utils/systemLogger";
-import { createPaymentRecord } from "../utils/paymentLedger";
+import {
+  createPaymentRecord,
+  createNoShowPenalty,
+  createLateReturnPenalty,
+} from "../utils/paymentLedger";
 
 // ── State ────────────────────────────────────────────────────
 const schedulerTimers = new Map(); // userId → timeoutId
 const processingSet = new Set(); // bookingId → currently being processed
 
-// Active statuses worth watching
+// Active statuses worth watching. Only statuses with a TIME-based rule belong
+// here. The dealer-driven pickup/return sub-stages (picked_up ...
+// extra_charges) advance by explicit dealer action, so the scheduler ignores
+// them — and keeping this list short keeps the Firestore `in` query small.
+// LEGACY_ACTIVE_STATUS is included so trips started under the old flow (which
+// wrote "active") still get their return-day / late-fee handling.
 const WATCHABLE_STATUSES = [
   BOOKING_STATUS.PENDING_APPROVAL,
   BOOKING_STATUS.CONFIRMED,
@@ -44,6 +54,7 @@ const WATCHABLE_STATUSES = [
   BOOKING_STATUS.PICKUP_AWAITED,
   BOOKING_STATUS.ONGOING_TRIP,
   BOOKING_STATUS.RETURN_PENDING,
+  LEGACY_ACTIVE_STATUS,
 ];
 
 // ── Notification dispatcher ──────────────────────────────────
@@ -73,12 +84,32 @@ async function fireNotification(ruleKey, userId, booking) {
 }
 
 // ── Process a single booking ─────────────────────────────────
-async function processBooking(booking, userId) {
+// `privileged` = running under an admin session (runGlobalStatusSweep). A
+// customer's browser must NOT apply no-show or late-return penalties: the
+// Firestore rules now reject those writes from customers (they were
+// tamperable), and the backend statusScheduler Cloud Function (every 15 min,
+// Admin SDK) owns them — as well as auto-confirming bookings the dealer left
+// pending for 60 minutes. Everything else here stays client-side as a fast path.
+async function processBooking(booking, userId, { privileged = false } = {}) {
   if (processingSet.has(booking.id)) return; // Concurrent run guard
   processingSet.add(booking.id);
 
   try {
     for (const rule of AUTO_TRANSITION_RULES) {
+      if (
+        !privileged &&
+        (
+          rule.newStatus === BOOKING_STATUS.NO_SHOW ||
+          rule.sideEffect === "lateReturnFee" ||
+          // Auto-confirm bypasses the dealer's approval window, so a customer
+          // session must not be able to do it early: the backend scheduler
+          // confirms after the 60-minute window instead.
+          rule.key === "pendingToConfirmed"
+        )
+      ) {
+        continue; // server-owned
+      }
+
       let conditionMet = false;
 
       try {
@@ -102,6 +133,12 @@ async function processBooking(booking, userId) {
             await logSystemEvent("info", `Late return fee applied to booking ${booking.bookingId || booking.id}`, {
               bookingId: booking.id, rule: rule.key, ...feeResult,
             });
+            // Ledger entry — populates /penalties, which was previously
+            // never written to by the automated flow even though the
+            // amount was already being set on the booking doc itself.
+            createLateReturnPenalty(booking, new Date()).catch((err) =>
+              console.error("[Scheduler] Late-return penalty record failed:", err.message),
+            );
             if (rule.notifyUser) {
               await fireNotification(rule.key, userId, booking);
             }
@@ -145,6 +182,11 @@ async function processBooking(booking, userId) {
         // Send auto-confirm email when dealer deadline expires
         if (rule.key === "pendingToConfirmed" && booking.userEmail) {
           try {
+            // FIX: was sending raw USD carTotal/addonsTotal/booking.total
+            // alongside the customer's real currency/currencySymbol — same
+            // mismatch fixed in Profile.jsx and Payment.jsx. Converts using
+            // the rate locked in at booking time.
+            const rate = booking.exchangeRateAtBooking || 1;
             await sendAutoConfirmEmail({
               name: booking.userName || booking.userEmail,
               email: booking.userEmail,
@@ -153,9 +195,9 @@ async function processBooking(booking, userId) {
               dropoff: booking.dropoff,
               days: booking.days,
               tripType: booking.tripType || "One Way",
-              carTotal: booking.carTotal || booking.total,
-              addonsTotal: booking.addonsTotal || 0,
-              total: booking.total,
+              carTotal: (booking.carTotal || booking.total || 0) * rate,
+              addonsTotal: (booking.addonsTotal || 0) * rate,
+              total: booking.totalDisplayed ?? (booking.total || 0) * rate,
               bookingId: booking.bookingId,
               addons: booking.addons || [],
               currency: booking.currency || "USD",
@@ -172,11 +214,21 @@ async function processBooking(booking, userId) {
           }
         }
 
-        // No-show penalty notification
-        if (rule.sideEffect === "noShowPenalty" && userId) {
-          try {
-            await notify.returnReminder(userId, booking.id, 0);
-          } catch (_) {}
+        // No-show penalty: ledger entry + notification
+        if (rule.sideEffect === "noShowPenalty") {
+          // Ledger entry — populates /penalties, which was previously
+          // never written to by the automated flow even though the
+          // amount was already being set on the booking doc itself.
+          createNoShowPenalty(booking).catch((err) =>
+            console.error("[Scheduler] No-show penalty record failed:", err.message),
+          );
+          if (userId) {
+            try {
+              await notify.returnReminder(userId, booking.id, 0);
+            } catch (err) {
+              console.warn("[Scheduler] No-show notification failed:", err.message);
+            }
+          }
         }
       } else {
         console.warn(
@@ -313,7 +365,7 @@ export async function runGlobalStatusSweep() {
     const bookings = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 
     await Promise.allSettled(
-      bookings.map((b) => processBooking(b, b.userId)),
+      bookings.map((b) => processBooking(b, b.userId, { privileged: true })),
     );
 
     await logSystemEvent("info", `Global automation sweep completed: ${bookings.length} booking(s) checked`, {

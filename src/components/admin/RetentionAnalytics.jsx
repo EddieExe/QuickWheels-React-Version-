@@ -7,12 +7,8 @@ import {
   calculateRepeatStats,
   getTopRepeatCustomers,
 } from "../../utils/retentionUtils";
+import useMoney from "../../hooks/useMoney";
 
-function fmt(n, prefix = "₹") {
-  if (n >= 100000) return `${prefix}${(n / 100000).toFixed(1)}L`;
-  if (n >= 1000)   return `${prefix}${(n / 1000).toFixed(1)}K`;
-  return `${prefix}${Math.round(n)}`;
-}
 
 // ── Sub-components ────────────────────────────────────────────────────────────
 
@@ -85,6 +81,7 @@ function retentionTextColor(pct) {
 // ── Main Component ────────────────────────────────────────────────────────────
 
 export default function RetentionAnalytics({ bookings = [] }) {
+  const { money } = useMoney();
   const { startDate, endDate } = useDateRange();
   const [activeTab, setActiveTab] = useState("overview");
 
@@ -312,7 +309,7 @@ export default function RetentionAnalytics({ bookings = [] }) {
                     {u.name}
                   </span>
                   <span style={{ color: "#a855f7", fontWeight: "700", fontSize: "12.5px", flexShrink: 0 }}>
-                    {u.totalBookings}x cycles · {fmt(u.totalRevenue)}
+                    {u.totalBookings}x cycles · {money(u.totalRevenue, { compact: true })}
                   </span>
                 </div>
               ))
@@ -475,7 +472,7 @@ export default function RetentionAnalytics({ bookings = [] }) {
                       {u.totalBookings}x
                     </p>
                     <p style={{ margin: 0, color: "rgba(255,255,255,0.35)", fontSize: "11px" }}>
-                      {fmt(u.totalRevenue)} LTV
+                      {money(u.totalRevenue, { compact: true })} LTV
                     </p>
                   </div>
                   {isVip && (

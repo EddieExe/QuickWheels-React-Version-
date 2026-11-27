@@ -908,7 +908,7 @@
   border: 1px solid rgba(255,255,255,0.08);
   border-radius: var(--r-lg);
   padding: 24px;
-  margin-top: 20px;
+  margin: 50px 0px 20px;
   transition:
     border-color var(--t-base) var(--ease-smooth),
     box-shadow   var(--t-base) var(--ease-smooth),

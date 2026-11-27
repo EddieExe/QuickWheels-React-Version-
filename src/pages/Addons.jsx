@@ -187,13 +187,13 @@ function Addons() {
             Proceed to Payment <IconArrowRight size={15} />
           </button>
           <button
-            className="skip_btn btn"
+            className="back_btn btn"
             onClick={() => {
               localStorage.setItem("selectedAddons", JSON.stringify([]));
-              navigate("/payment");
+              navigate("/fleet");
             }}
           >
-            Skip
+            Back
           </button>
         </div>
       </div>

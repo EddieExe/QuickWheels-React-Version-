@@ -1,136 +1,125 @@
 // src/utils/lateReturnUtils.js
-import { doc, updateDoc, getDoc, collection, addDoc, query, where, getDocs } from "firebase/firestore";
-import { db } from "../firebase";
+import { collection, query, where, getDocs } from "firebase/firestore";
+import { getFunctions, httpsCallable } from "firebase/functions";
 import emailjs from "@emailjs/browser";
-import { 
-  deriveDailyRate, 
-  calculateExtensionCost, 
+import { db } from "../firebase";
+import { calculateLateReturnPenalty, resolveExpectedReturn, PAYMENT_CONFIG } from "../config/paymentConfig";
+import {
+  deriveDailyRate,
+  calculateExtensionCost,
   calculateNewDropoffDate,
   isExtensionValid,
-  formatCurrency 
+  formatCurrency,
 } from "./extensionCalculator";
 
-// Re-export for convenience
+// Re-export for convenience (other screens import these from here)
 export { deriveDailyRate, calculateExtensionCost, calculateNewDropoffDate, isExtensionValid, formatCurrency };
 
 /**
- * Calculate late penalty based on delay hours
- * This is a simplified version - you can also import from extensionCalculator
+ * Statuses in which the customer still has the car and the return is not yet
+ * confirmed. The server scheduler moves a trip past its drop-off time to
+ * `return_pending`; `ongoing_trip` / legacy `active` are kept so a trip is not
+ * missed during the (up to 15 minute) gap before the scheduler runs.
  */
-export const calculateLatePenalty = (delayHours, dailyRate) => {
-  let percentage = 0;
-  let tier = "";
-  let recommendation = "";
-  
-  if (delayHours <= 2) {
-    percentage = 25;
-    tier = "warning";
-    recommendation = "Send warning notification";
-  } else if (delayHours <= 6) {
-    percentage = 50;
-    tier = "moderate";
-    recommendation = "Send SMS alert, contact customer";
-  } else if (delayHours <= 12) {
-    percentage = 100;
-    tier = "serious";
-    recommendation = "Offer automatic extension, notify admin";
-  } else if (delayHours <= 24) {
-    percentage = 150;
-    tier = "severe";
-    recommendation = "Auto-extension with premium rate, hold deposit";
-  } else {
-    percentage = 200;
-    tier = "critical";
-    recommendation = "Maximum penalty, prepare for towing, hold full deposit";
-  }
-  
-  const penalty = (dailyRate * percentage) / 100;
-  
-  return {
-    penalty: Math.round(penalty * 100) / 100,
-    percentage,
-    tier,
-    recommendation,
-    delayHours: Math.round(delayHours * 10) / 10,
+export const LATE_WATCH_STATUSES = ["ongoing_trip", "active", "return_pending"];
+
+// Same rule as the server: a date-only return date means the end of that day (India time).
+const toDropoffDate = resolveExpectedReturn;
+
+/**
+ * Check whether a booking is past its return time.
+ *
+ * The fee is the ONE canonical late-fee formula (config/paymentConfig.js, also
+ * used by the Cloud Function scheduler and the return inspection bill). It is
+ * READ-ONLY information here: nothing in this file writes a penalty. The server
+ * records it, and the return inspection settles the final amount.
+ *
+ * Money is canonical USD (daily rate = total / days, as the server computes it);
+ * convert for display with useMoney().money().
+ */
+export const checkLateStatus = (booking, now = new Date()) => {
+  const notLate = {
+    isLate: false, delayHours: 0, inGrace: false, penaltyUsd: 0, dailyRateUsd: 0,
+    fullDays: 0, extraHours: 0, tier: "none", recommendation: "", dropoffTime: null,
   };
-};
+  const dropoff = toDropoffDate(booking?.dropoffDate);
+  if (!dropoff) return notLate;
 
-/**
- * Calculate extension charge (wrapper for calculateExtensionCost)
- */
-export const calculateExtensionCharge = (dailyRate, extraDays, isLateReturn = false) => {
-  return calculateExtensionCost(dailyRate, extraDays, isLateReturn);
-};
+  const elapsedMs = now.getTime() - dropoff.getTime();
+  if (elapsedMs <= 0) return { ...notLate, dropoffTime: dropoff.toISOString() };
 
-/**
- * Check if a booking is late
- * @param {object} booking - Booking object
- * @returns {object} { isLate, delayHours, penalty, status }
- */
-export const checkLateStatus = (booking) => {
-  if (!booking || !booking.dropoffDate) {
-    return { isLate: false, delayHours: 0, penalty: 0, status: booking?.status || "unknown" };
+  const delayHours = elapsedMs / 3600000;
+  const dailyRateUsd = (Number(booking.total) || 0) / (Number(booking.days) || 1);
+  const fee = calculateLateReturnPenalty(dailyRateUsd, dropoff, now);
+
+  let tier = "grace";
+  let recommendation = "Within the grace period - no fee yet";
+  if (fee.isLate) {
+    if (delayHours <= 6) { tier = "moderate"; recommendation = "Contact the customer"; }
+    else if (delayHours <= 24) { tier = "serious"; recommendation = "Contact the customer and confirm where the car is"; }
+    else { tier = "critical"; recommendation = "Escalate to admin and hold the deposit"; }
   }
-  
-  const dropoffTime = new Date(booking.dropoffDate);
-  const currentTime = new Date();
-  
-  // Set dropoff to end of day for comparison
-  dropoffTime.setHours(23, 59, 59, 999);
-  
-  if (currentTime <= dropoffTime) {
-    return { isLate: false, delayHours: 0, penalty: 0, status: booking.status };
-  }
-  
-  // Calculate delay in hours
-  const delayMs = currentTime - dropoffTime;
-  const delayHours = delayMs / (1000 * 60 * 60);
-  
-  // Calculate penalty
-  const dailyRate = booking.dailyRate || (booking.total / booking.days) || 50;
-  const penaltyResult = calculateLatePenalty(delayHours, dailyRate);
-  
-  // Determine status based on delay
-  let status = booking.status;
-  if (delayHours > 0) {
-    if (delayHours <= 6) {
-      status = "late_return";
-    } else if (delayHours <= 24) {
-      status = "critically_late";
-    } else {
-      status = "overdue";
-    }
-  }
-  
+
   return {
     isLate: true,
     delayHours: Math.round(delayHours * 10) / 10,
-    penalty: penaltyResult.penalty,
-    penaltyPercentage: penaltyResult.percentage,
-    tier: penaltyResult.tier,
-    recommendation: penaltyResult.recommendation,
-    status,
-    dropoffTime: dropoffTime.toISOString(),
-    currentTime: currentTime.toISOString(),
+    inGrace: !fee.isLate,
+    penaltyUsd: fee.penaltyAmount || 0,
+    dailyRateUsd,
+    fullDays: fee.fullDays || 0,
+    extraHours: fee.extraHours || 0,
+    tier,
+    recommendation,
+    dropoffTime: dropoff.toISOString(),
   };
 };
 
 /**
- * Send late return notification to customer
+ * Kept so older screens that import it (PenaltyCalculator) still build. It now
+ * uses the SAME formula as the server, so its numbers match real late fees.
+ * Returns { penalty, percentage (of one day's rate), tier, recommendation, delayHours }.
+ */
+export const calculateLatePenalty = (delayHours, dailyRate) => {
+  const fee = calculateLateReturnPenalty(dailyRate, new Date(0), new Date(delayHours * 3600000));
+  const penalty = fee.penaltyAmount || 0;
+  const info = checkLateStatus({ total: dailyRate, days: 1, dropoffDate: new Date(0).toISOString() }, new Date(delayHours * 3600000));
+  return {
+    penalty,
+    percentage: dailyRate > 0 ? Math.round((penalty / dailyRate) * 100) : 0,
+    tier: info.tier,
+    recommendation: info.recommendation,
+    delayHours: Math.round(delayHours * 10) / 10,
+  };
+};
+
+/** Extension price helper (thin wrapper, kept for PenaltyCalculator). */
+export const calculateExtensionCharge = (dailyRate, extraDays, isLateReturn = false) =>
+  calculateExtensionCost(dailyRate, extraDays, isLateReturn);
+
+/** Human-readable delay, e.g. "45 min", "5.5 h", "2 d 3 h". */
+export const formatDelay = (hours) => {
+  if (hours < 1) return `${Math.max(1, Math.round(hours * 60))} min`;
+  if (hours < 24) return `${Math.round(hours * 10) / 10} h`;
+  const d = Math.floor(hours / 24);
+  const h = Math.round(hours - d * 24);
+  return h ? `${d} d ${h} h` : `${d} d`;
+};
+
+/**
+ * Send a late-return reminder email to the customer.
+ * The email stays in the currency the customer paid in.
  */
 export const sendLateReturnNotification = async (booking, lateInfo) => {
   const SERVICE_ID = "service_crw994k";
   const TEMPLATE_ID = "template_late_return";
   const PUBLIC_KEY = "TJIFq6s5ghB-Qg91W";
-  
-  // Format delay message
-  let delayMessage = "";
-  if (lateInfo.delayHours < 1) {
-    delayMessage = `${Math.round(lateInfo.delayHours * 60)} minutes`;
-  } else {
-    delayMessage = `${lateInfo.delayHours} hours`;
-  }
-  
+
+  const rate = booking.exchangeRateAtBooking || 1;
+  const symbol = booking.currencySymbol || "$";
+  const feeText = lateInfo.inGrace || !(lateInfo.penaltyUsd > 0)
+    ? "None yet (grace period)"
+    : `${symbol}${Math.round(lateInfo.penaltyUsd * rate).toLocaleString()} so far`;
+
   try {
     await emailjs.send(
       SERVICE_ID,
@@ -140,11 +129,11 @@ export const sendLateReturnNotification = async (booking, lateInfo) => {
         to_name: booking.userName || "Customer",
         booking_id: booking.bookingId,
         car_model: booking.carModel,
-        delay_hours: delayMessage,
-        penalty_amount: lateInfo.penalty,
-        penalty_percentage: lateInfo.penaltyPercentage,
+        delay_hours: formatDelay(lateInfo.delayHours),
+        penalty_amount: feeText,
         recommendation: lateInfo.recommendation,
-        dropoff_time: new Date(booking.dropoffDate).toLocaleString(),
+        dropoff_time: toDropoffDate(booking.dropoffDate)?.toLocaleString() || "",
+        grace_hours: PAYMENT_CONFIG.LATE_RETURN_GRACE_HOURS,
       },
       PUBLIC_KEY
     );
@@ -156,92 +145,25 @@ export const sendLateReturnNotification = async (booking, lateInfo) => {
 };
 
 /**
- * Process automatic extension for critically late bookings
+ * RETIRED. This used to extend a late booking straight from the dealer's browser —
+ * rewriting `days` and `total` and setting the legacy status "active", which the
+ * status workflow no longer knows. Extensions are now requested by the customer and
+ * decided by the dealer (auto-confirmed after 60 minutes) on the server.
  */
-export const processAutoExtension = async (booking, daysToExtend = 1) => {
-  try {
-    const bookingRef = doc(db, "bookings", booking.id);
-    const bookingSnap = await getDoc(bookingRef);
-    const currentBooking = bookingSnap.data();
-    
-    if (!currentBooking) {
-      return { success: false, error: "Booking not found" };
-    }
-    
-    const currentDropoff = new Date(booking.dropoffDate);
-    const newDropoff = new Date(currentDropoff);
-    newDropoff.setDate(newDropoff.getDate() + daysToExtend);
-    
-    // Calculate extension charges (late = true for auto extensions)
-    const dailyRate = currentBooking.dailyRate || (currentBooking.total / currentBooking.days) || 50;
-    const extensionCharge = calculateExtensionCost(dailyRate, daysToExtend, true);
-    
-    const updateData = {
-      dropoffDate: newDropoff.toISOString().split('T')[0],
-      days: (currentBooking.days || 0) + daysToExtend,
-      total: (currentBooking.total || 0) + extensionCharge.totalCost,
-      extensionHistory: [
-        ...(currentBooking.extensionHistory || []),
-        {
-          date: new Date().toISOString(),
-          daysExtended: daysToExtend,
-          charge: extensionCharge.totalCost,
-          type: "auto_extension",
-          isLate: true,
-        },
-      ],
-      status: "active",
-      lastAutoExtension: new Date().toISOString(),
-    };
-    
-    await updateDoc(bookingRef, updateData);
-    
-    return {
-      success: true,
-      newDropoffDate: updateData.dropoffDate,
-      extensionCharge: extensionCharge.totalCost,
-      newTotal: updateData.total,
-    };
-  } catch (error) {
-    console.error("Error processing auto extension:", error);
-    return { success: false, error: error.message };
-  }
-};
+export const processAutoExtension = async () => ({
+  success: false,
+  error: "Automatic extensions are now handled by the server (customer request, dealer approval, 60-minute auto-confirm).",
+});
 
 /**
- * Create extension request in Firestore
+ * Ask for an extension. The server validates the trip, prices it, stores a pending
+ * request (the dealer has 60 minutes to decide, then it is confirmed automatically)
+ * and notifies the dealer. Returns the server's answer, or null on failure.
  */
-export const createExtensionRequest = async (booking, requestedDays, reason) => {
+export const createExtensionRequest = async (booking, requestedDays) => {
   try {
-    const dailyRate = booking.dailyRate || (booking.total / booking.days) || 50;
-    const isLate = checkLateStatus(booking).isLate;
-    const extensionCharge = calculateExtensionCost(dailyRate, requestedDays, isLate);
-    
-    const requestData = {
-      bookingId: booking.id,
-      bookingRef: `/bookings/${booking.id}`,
-      customerId: booking.userId,
-      customerEmail: booking.userEmail,
-      customerName: booking.userName,
-      carModel: booking.carModel,
-      requestedDays,
-      reason,
-      currentDropoffDate: booking.dropoffDate,
-      requestedNewDropoffDate: new Date(new Date(booking.dropoffDate).setDate(new Date(booking.dropoffDate).getDate() + requestedDays)).toISOString().split('T')[0],
-      proposedCharge: extensionCharge.totalCost,
-      dailyRate: extensionCharge.dailyCharge || dailyRate,
-      isLate: isLate,
-      isPremiumRate: extensionCharge.isPremium || isLate,
-      status: "pending",
-      createdAt: new Date().toISOString(),
-      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
-      processedAt: null,
-      processedBy: null,
-      notes: "",
-    };
-    
-    const docRef = await addDoc(collection(db, "extensionRequests"), requestData);
-    return { id: docRef.id, ...requestData };
+    const res = await httpsCallable(getFunctions(), "requestExtension")({ bookingId: booking.id, days: requestedDays });
+    return res.data;
   } catch (error) {
     console.error("Error creating extension request:", error);
     return null;
@@ -249,66 +171,15 @@ export const createExtensionRequest = async (booking, requestedDays, reason) => 
 };
 
 /**
- * Process extension request (approve or reject)
+ * Approve or reject a request. Runs on the server (decideExtension): it checks the
+ * caller is this booking's dealer or an admin, re-checks the trip and that the car
+ * is still free, applies the extension, and notifies the customer. Same signature
+ * as before, so the dealer manager and the admin screen are unchanged.
  */
-export const processExtensionRequest = async (requestId, action, dealerId, notes = "") => {
+export const processExtensionRequest = async (requestId, action, _dealerId, notes = "") => {
   try {
-    const requestRef = doc(db, "extensionRequests", requestId);
-    const requestSnap = await getDoc(requestRef);
-    
-    if (!requestSnap.exists()) {
-      return { success: false, error: "Request not found" };
-    }
-    
-    const request = requestSnap.data();
-    
-    if (request.status !== "pending") {
-      return { success: false, error: `Request already ${request.status}` };
-    }
-    
-    if (action === "approve") {
-      const bookingRef = doc(db, "bookings", request.bookingId);
-      const bookingSnap = await getDoc(bookingRef);
-      const booking = bookingSnap.data();
-      
-      if (!booking) {
-        return { success: false, error: "Booking not found" };
-      }
-      
-      const currentDropoff = new Date(request.currentDropoffDate);
-      const newDropoff = new Date(currentDropoff);
-      newDropoff.setDate(newDropoff.getDate() + request.requestedDays);
-      
-      await updateDoc(bookingRef, {
-        dropoffDate: newDropoff.toISOString().split('T')[0],
-        days: (booking.days || 0) + request.requestedDays,
-        total: (booking.total || 0) + request.proposedCharge,
-        extensionHistory: [
-          ...(booking.extensionHistory || []),
-          {
-            date: new Date().toISOString(),
-            daysExtended: request.requestedDays,
-            charge: request.proposedCharge,
-            type: "dealer_approved",
-            requestId,
-          },
-        ],
-      });
-    }
-    
-    await updateDoc(requestRef, {
-      status: action === "approve" ? "approved" : "rejected",
-      processedAt: new Date().toISOString(),
-      processedBy: dealerId,
-      notes,
-    });
-    
-    return {
-      success: true,
-      action,
-      requestId,
-      bookingId: request.bookingId,
-    };
+    const res = await httpsCallable(getFunctions(), "decideExtension")({ requestId, action, notes });
+    return { success: true, action, requestId, ...res.data };
   } catch (error) {
     console.error("Error processing extension request:", error);
     return { success: false, error: error.message };
@@ -320,29 +191,15 @@ export const processExtensionRequest = async (requestId, action, dealerId, notes
  */
 export const getPendingExtensionRequests = async (dealerId) => {
   try {
-    const bookingsQuery = query(
-      collection(db, "bookings"),
-      where("dealerId", "==", dealerId)
-    );
-    const bookingsSnap = await getDocs(bookingsQuery);
-    const bookingIds = bookingsSnap.docs.map(doc => doc.id);
-    
-    if (bookingIds.length === 0) return [];
-    
-    // Firestore 'in' query has limit of 10, so we need to handle batches
-    let allRequests = [];
-    for (let i = 0; i < bookingIds.length; i += 10) {
-      const batch = bookingIds.slice(i, i + 10);
-      const requestsQuery = query(
+    // Straight by dealerId (the only filter the security rules accept for a dealer).
+    const snap = await getDocs(
+      query(
         collection(db, "extensionRequests"),
-        where("bookingId", "in", batch),
+        where("dealerId", "==", dealerId),
         where("status", "==", "pending")
-      );
-      const requestsSnap = await getDocs(requestsQuery);
-      allRequests.push(...requestsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
-    }
-    
-    return allRequests;
+      )
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
   } catch (error) {
     console.error("Error fetching pending extension requests:", error);
     return [];
@@ -350,29 +207,27 @@ export const getPendingExtensionRequests = async (dealerId) => {
 };
 
 /**
- * Get all late bookings for a dealer
+ * Get all late bookings for a dealer (current statuses, one-off read).
  */
 export const getLateBookings = async (dealerId) => {
   try {
-    const q = query(
-      collection(db, "bookings"),
-      where("dealerId", "==", dealerId),
-      where("status", "in", ["active", "late_return", "critically_late", "overdue"])
+    const snapshot = await getDocs(
+      query(
+        collection(db, "bookings"),
+        where("dealerId", "==", dealerId),
+        where("status", "in", LATE_WATCH_STATUSES)
+      )
     );
-    const snapshot = await getDocs(q);
-    
-    const bookings = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-    
-    return bookings
-      .map(booking => {
-        const lateInfo = checkLateStatus(booking);
-        return {
-          ...booking,
-          lateInfo: lateInfo.isLate ? lateInfo : null,
-          delayHours: lateInfo.delayHours || 0,
-        };
+    const now = new Date();
+    return snapshot.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .filter((b) => !b.dropoffConfirmed)
+      .map((b) => {
+        const lateInfo = checkLateStatus(b, now);
+        return { ...b, lateInfo: lateInfo.isLate ? lateInfo : null, delayHours: lateInfo.delayHours };
       })
-      .filter(booking => booking.lateInfo !== null);
+      .filter((b) => b.lateInfo !== null)
+      .sort((a, b) => b.delayHours - a.delayHours);
   } catch (error) {
     console.error("Error fetching late bookings:", error);
     return [];

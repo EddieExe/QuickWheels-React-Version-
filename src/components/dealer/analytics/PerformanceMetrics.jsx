@@ -1,6 +1,7 @@
 // src/components/dealer/analytics/PerformanceMetrics.jsx
 import { useState, useEffect } from "react";
 import { calculateOnTimePerformance, calculateDamageRate, calculateAverageTripDuration } from "../../../utils/analyticsUtils";
+import useMoney from "../../../hooks/useMoney";
 
 const T = {
   cyan: "#4ce3f7",
@@ -64,6 +65,7 @@ function FillBar({ pct, colorFrom, colorTo }) {
 }
 
 export default function PerformanceMetrics({ bookings }) {
+  const { money } = useMoney();
   const [onTimeData, setOnTimeData] = useState(null);
   const [damageData, setDamageData] = useState(null);
   const [tripData, setTripData] = useState(null);
@@ -332,7 +334,7 @@ export default function PerformanceMetrics({ bookings }) {
           
           <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", color: "rgba(255,255,255,0.35)", marginBottom: "12px" }}>
             <span>Cases: {damageData.damageCases}</span>
-            <span>Total: ${damageData.totalDamageCost.toLocaleString()}</span>
+            <span>Total: {money(damageData.totalDamageCost)}</span>
           </div>
           
           {damageData.damageTypes.length > 0 && (

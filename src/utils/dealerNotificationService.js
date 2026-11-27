@@ -73,6 +73,36 @@ export const DEALER_NOTIFICATION_TYPES = {
     color: "#22c55e",
     priority: "low",
   },
+  BOOKING_CANCELLED: {
+    id: "booking_cancelled",
+    title: "Booking Cancelled",
+    color: "#ef4444",
+    priority: "high",
+  },
+  NO_SHOW: {
+    id: "no_show",
+    title: "No-Show",
+    color: "#ef4444",
+    priority: "high",
+  },
+  REFUND_ISSUED: {
+    id: "refund_issued",
+    title: "Refund Issued",
+    color: "#3b82f6",
+    priority: "medium",
+  },
+  TRIP_UPDATE: {
+    id: "trip_update",
+    title: "Trip Update",
+    color: "#4ce3f7",
+    priority: "medium",
+  },
+  ACTION_NEEDED: {
+    id: "action_needed",
+    title: "Action Needed",
+    color: "#ef4444",
+    priority: "critical",
+  },
   REVIEW_RECEIVED: {
     id: "review_received",
     title: "New Review",
@@ -382,7 +412,7 @@ export const triggerDealerNotification = {
   damageReport: async (dealerId, dealerEmail, booking, damageDetails) => {
     return createDealerNotification(dealerId, "DAMAGE_REPORT", {
       title: "Damage Detected",
-      message: `${damageDetails.severity} damage found on ${booking.carModel}. Estimated penalty: $${damageDetails.penalty}`,
+      message: `${damageDetails.severity} damage found on ${booking.carModel}. Estimated penalty (USD): ${damageDetails.penalty}`,
       actionUrl: `/dealer/bookings/${booking.id}/inspection`,
       actionLabel: "Review Damage",
       actionData: { bookingId: booking.id, damage: damageDetails },

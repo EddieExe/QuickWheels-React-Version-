@@ -555,7 +555,7 @@
 }
 
 /* Primary — "Proceed to Payment" */
-.skip_btn:first-child {
+.back_btn:first-child {
     color: #fff;
     background: var(--ad-brand-gradient-3);
     background-size: 180% 180%;
@@ -563,24 +563,24 @@
     box-shadow: 0 6px 20px rgba(147,51,234,0.35);
 }
 
-.skip_btn:first-child:hover {
+.back_btn:first-child:hover {
     background-position: 100% 50%;
     box-shadow: 0 10px 28px rgba(147,51,234,0.5);
     transform: translateY(-2px);
 }
 
-.skip_btn:first-child:active {
+.back_btn:first-child:active {
     transform: translateY(0);
 }
 
-/* Secondary — "Skip" */
-.skip_btn:last-child {
+/* Secondary — "Back" */
+.back_btn:last-child {
     background: rgba(168,85,247,0.08);
     color: rgba(255,255,255,0.8);
     border: 1px solid rgba(168,85,247,0.28);
 }
 
-.skip_btn:last-child:hover {
+.back_btn:last-child:hover {
     background: rgba(168,85,247,0.16);
     border-color: rgba(168,85,247,0.5);
     color: #fff;
@@ -588,7 +588,7 @@
     transform: translateY(-2px);
 }
 
-.skip_btn:last-child:active {
+.back_btn:last-child:active {
     transform: translateY(0);
 }
 

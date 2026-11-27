@@ -236,6 +236,7 @@ export const calculateOnTimePerformance = (bookings) => {
  * Calculate damage rate
  * @param {Array} bookings - List of completed bookings with inspections
  * @returns {object} { damageRate, damageCases, totalTrips, damageTypes }
+ *   (all cost figures are canonical USD — convert for display, e.g. useMoney().money)
  */
 export const calculateDamageRate = (bookings) => {
   const completedBookings = bookings.filter(b => b.status === 'completed');
@@ -254,8 +255,13 @@ export const calculateDamageRate = (bookings) => {
     if (b.extraChargesBreakdown && b.extraChargesBreakdown.damages > 0) {
       damageCases++;
       
-      // Estimate severity based on cost
-      const cost = b.extraChargesBreakdown.damages;
+      // extraChargesBreakdown is stored in the BOOKING's own currency (the return
+      // inspection multiplies the canonical USD figures by the locked rate). The
+      // severity bands below and the totals are USD, so convert back first —
+      // otherwise a rupee booking's Rs 1,500 scratch was classed "severe" (> 500)
+      // and rupees were added into a dollar total.
+      const fx = b.extraChargesBreakdown.exchangeRateAtCharge || b.exchangeRateAtBooking || 1;
+      const cost = b.extraChargesBreakdown.damages / fx;
       if (cost <= 50) {
         damageSeverity.minor++;
         damageTotalCost.minor += cost;

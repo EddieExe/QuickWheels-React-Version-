@@ -1,6 +1,7 @@
 // src/components/dealer/lateReturn/PenaltyCalculator.jsx
 import { useState } from "react";
 import { calculateLatePenalty, calculateExtensionCharge } from "../../../utils/lateReturnUtils";
+import useMoney from "../../../hooks/useMoney";
 
 const T = {
   cyan: "#9333ea",
@@ -11,6 +12,7 @@ const T = {
 };
 
 export default function PenaltyCalculator({ dailyRate = 50, onApply }) {
+  const { money } = useMoney();
   const [delayHours, setDelayHours] = useState(0);
   const [calculatedPenalty, setCalculatedPenalty] = useState(null);
   const [extensionDays, setExtensionDays] = useState(1);
@@ -82,7 +84,7 @@ export default function PenaltyCalculator({ dailyRate = 50, onApply }) {
         
         <div style={{ marginBottom: "15px" }}>
           <label style={{ fontSize: "12px", color: T.textSec, marginBottom: "5px", display: "block" }}>
-            Daily Rate: <strong style={{ color: T.cyan }}>${dailyRate}</strong>/day
+            Daily Rate: <strong style={{ color: T.cyan }}>{money(dailyRate)}</strong>/day
           </label>
         </div>
         
@@ -151,7 +153,7 @@ export default function PenaltyCalculator({ dailyRate = 50, onApply }) {
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", marginBottom: "10px" }}>
               <div>
                 <p style={{ fontSize: "10px", color: T.textSec }}>Penalty Amount</p>
-                <p style={{ fontSize: "20px", fontWeight: "800", color: T.orange }}>${calculatedPenalty.penalty}</p>
+                <p style={{ fontSize: "20px", fontWeight: "800", color: T.orange }}>{money(calculatedPenalty.penalty)}</p>
               </div>
               <div>
                 <p style={{ fontSize: "10px", color: T.textSec }}>Percentage</p>
@@ -274,28 +276,28 @@ export default function PenaltyCalculator({ dailyRate = 50, onApply }) {
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
               <div>
                 <p style={{ fontSize: "10px", color: T.textSec }}>Daily Rate</p>
-                <p style={{ fontSize: "16px", fontWeight: "700", color: "#fff" }}>${extensionCharge.dailyCharge}</p>
+                <p style={{ fontSize: "16px", fontWeight: "700", color: "#fff" }}>{money(extensionCharge.dailyCharge)}</p>
                 {extensionCharge.isPremium && (
                   <span style={{ fontSize: "10px", color: T.orange }}>(Premium Rate +50%)</span>
                 )}
               </div>
               <div>
                 <p style={{ fontSize: "10px", color: T.textSec }}>Base Cost</p>
-                <p style={{ fontSize: "14px", color: "#fff" }}>${extensionCharge.baseCost}</p>
+                <p style={{ fontSize: "14px", color: "#fff" }}>{money(extensionCharge.baseCost)}</p>
               </div>
             </div>
             {extensionCharge.penaltyFee > 0 && (
               <div style={{ marginTop: "10px", paddingTop: "10px", borderTop: "1px solid rgba(255,255,255,.1)" }}>
                 <div style={{ display: "flex", justifyContent: "space-between" }}>
                   <span style={{ fontSize: "11px", color: T.textSec }}>Late Fee (50%)</span>
-                  <span style={{ fontSize: "14px", fontWeight: "700", color: T.orange }}>+${extensionCharge.penaltyFee}</span>
+                  <span style={{ fontSize: "14px", fontWeight: "700", color: T.orange }}>+{money(extensionCharge.penaltyFee)}</span>
                 </div>
               </div>
             )}
             <div style={{ marginTop: "10px", paddingTop: "10px", borderTop: "2px solid rgba(255,255,255,.1)" }}>
               <div style={{ display: "flex", justifyContent: "space-between" }}>
                 <span style={{ fontSize: "13px", fontWeight: "700", color: T.cyan }}>Total Extension Charge</span>
-                <span style={{ fontSize: "18px", fontWeight: "800", color: T.green }}>${extensionCharge.totalCost}</span>
+                <span style={{ fontSize: "18px", fontWeight: "800", color: T.green }}>{money(extensionCharge.totalCost)}</span>
               </div>
             </div>
           </div>

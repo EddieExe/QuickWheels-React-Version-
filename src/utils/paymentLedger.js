@@ -109,10 +109,18 @@ export async function createPaymentRecord(booking, commissionRate) {
   // Fetch dealer's specific commission rate if not passed in
   if (commissionRate === undefined) {
     try {
+      // The rate is a private dealer detail (dealers/{id}/private/profile; admin and that dealer can read it).
+      // Older records still have it in the public record, so that is the second choice.
+      let privateRate;
+      try {
+        const priv = await getDoc(doc(db, "dealers", booking.dealerId, "private", "profile"));
+        if (priv.exists()) privateRate = priv.data().commissionRate;
+      } catch {
+        privateRate = undefined; // not allowed to read it from this account: fall through
+      }
       const dealerSnap = await getDoc(doc(db, "dealers", booking.dealerId));
-      commissionRate = dealerSnap.exists()
-        ? (dealerSnap.data().commissionRate ?? PAYMENT_CONFIG.DEFAULT_COMMISSION_RATE)
-        : PAYMENT_CONFIG.DEFAULT_COMMISSION_RATE;
+      const publicRate = dealerSnap.exists() ? dealerSnap.data().commissionRate : undefined;
+      commissionRate = typeof privateRate === "number" ? privateRate : typeof publicRate === "number" ? publicRate : PAYMENT_CONFIG.DEFAULT_COMMISSION_RATE;
     } catch {
       commissionRate = PAYMENT_CONFIG.DEFAULT_COMMISSION_RATE;
     }
@@ -341,6 +349,62 @@ export async function createLateReturnPenalty(booking, actualReturnTime = new Da
   });
 
   return { penaltyId: penaltyRef.id, ...result };
+}
+
+/**
+ * Bring the late-return penalty in the ledger in line with the FINAL bill.
+ *
+ * createLateReturnPenalty() runs the moment lateness is first detected (2h
+ * after the deadline), so it records a small early figure; the customer's real
+ * fee is only known when the car is actually back. Called when the booking is
+ * closed: updates the pending record to the final amount (keeping the early
+ * figure as detectedAmount for audit), or creates one if the scheduler never
+ * did. amounts are canonical USD, like everything else in this ledger.
+ */
+export async function finalizeLateReturnPenalty(booking, finalAmountUSD) {
+  const amount = Math.round((finalAmountUSD || 0) * 100) / 100;
+
+  // dealerId is part of the query so the security rules can prove the caller
+  // is allowed to read every document it could match.
+  const snap = await getDocs(
+    query(
+      collection(db, "penalties"),
+      where("bookingDocId", "==", booking.id),
+      where("dealerId", "==", booking.dealerId),
+      where("type", "==", "late_return"),
+    ),
+  );
+  const existing = snap.docs.find((d) => d.data().status === "pending");
+
+  if (existing) {
+    if (existing.data().penaltyAmount === amount) return { penaltyId: existing.id, unchanged: true };
+    await updateDoc(existing.ref, {
+      detectedAmount: existing.data().detectedAmount ?? existing.data().penaltyAmount ?? null,
+      penaltyAmount: amount,
+      finalizedAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+    });
+    return { penaltyId: existing.id, penaltyAmount: amount };
+  }
+
+  if (amount <= 0) return null;
+  const ref = await addDoc(collection(db, "penalties"), {
+    bookingId:     booking.bookingId || booking.id,
+    bookingDocId:  booking.id,
+    userId:        booking.userId,
+    userEmail:     booking.userEmail,
+    dealerId:      booking.dealerId,
+    type:          "late_return",
+    penaltyAmount: amount,
+    status:        "pending",
+    waiveReason:   null,
+    waivedBy:      null,
+    paymentId:     null,
+    finalizedAt:   Timestamp.now(),
+    createdAt:     Timestamp.now(),
+    updatedAt:     Timestamp.now(),
+  });
+  return { penaltyId: ref.id, penaltyAmount: amount };
 }
 
 /**

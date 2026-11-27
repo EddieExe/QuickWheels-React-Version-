@@ -2,9 +2,8 @@
 import { useState } from "react";
 import CustomerIdentityCheck from "./CustomerIdentityCheck";
 import HandoverConfirmation from "./HandoverConfirmation";
-import { updateBookingStatus, sendVerificationCode } from "../../../utils/verificationUtils";
-import { doc, updateDoc } from "firebase/firestore";
-import { db } from "../../../firebase";
+import { transitionBookingStatus } from "../../../utils/bookingStatus";
+import { BOOKING_STATUS } from "../../../utils/statusTransitions";
 
 const T = {
   cyan: "#4ce3f7",
@@ -14,12 +13,10 @@ const T = {
 
 export default function PickupVerificationModal({ booking, inspectionData, onComplete, onCancel }) {
   const [step, setStep] = useState(1);
-  const [identityVerified, setIdentityVerified] = useState(false);
   const [identityData, setIdentityData] = useState(null);
   const [loading, setLoading] = useState(false);
 
   const handleIdentityVerified = (data) => {
-    setIdentityVerified(true);
     setIdentityData(data);
     setStep(2);
   };
@@ -27,35 +24,32 @@ export default function PickupVerificationModal({ booking, inspectionData, onCom
   const handleHandoverConfirm = async (handoverData) => {
     setLoading(true);
     try {
-      // Update booking with verification data
-      await updateDoc(doc(db, "bookings", booking.id), {
-        status: "active",
-        pickupVerified: true,
-        pickupVerification: {
-          identity: identityData,
-          handover: handoverData,
-          inspection: inspectionData,
-          verifiedAt: new Date().toISOString(),
-          verifiedBy: "dealer",
-        },
-        activeFrom: new Date().toISOString(),
-        timeline: {
-          ...booking.timeline,
-          verified: new Date().toISOString(),
-          active: new Date().toISOString(),
+      // Identity + handover signatures are now the ONLY things this modal
+      // does: it moves the booking pickup_inspected → pickup_verified and
+      // stores the evidence. Payment confirmation, the duplicate-active-trip
+      // check, the payment ledger entry and the trip confirmation email all
+      // moved to PickupPaymentModal, which runs as the next step — so the trip
+      // can no longer start ("ongoing") before the money is confirmed.
+      const now = new Date().toISOString();
+      const res = await transitionBookingStatus(booking.id, BOOKING_STATUS.PICKUP_VERIFIED, {
+        confirmedBy: "dealer",
+        reason: "Identity verified and handover signed",
+        additionalData: {
+          pickupVerified: true,
+          pickupVerification: {
+            identity: identityData,
+            handover: handoverData,
+            inspection: inspectionData,
+            verifiedAt: now,
+            verifiedBy: "dealer",
+          },
         },
       });
-      
-      // Send confirmation to customer
-      await sendVerificationCode(
-        booking.userEmail,
-        `TRIP-${booking.bookingId?.slice(-6)}`,
-        booking.userName
-      );
-      
+      if (!res.success) throw new Error(res.error || "Could not advance booking status");
+
       onComplete({
         success: true,
-        status: "active",
+        status: BOOKING_STATUS.PICKUP_VERIFIED,
         handoverData,
         identityData,
       });
@@ -121,7 +115,7 @@ export default function PickupVerificationModal({ booking, inspectionData, onCom
               ×
             </button>
           </div>
-          
+
           {/* Progress steps */}
           <div style={{ display: "flex", gap: "10px", marginTop: "15px" }}>
             {steps.map(s => (
@@ -144,20 +138,17 @@ export default function PickupVerificationModal({ booking, inspectionData, onCom
             ))}
           </div>
         </div>
-        
+
         {/* Content */}
         <div style={{ flex: 1, overflowY: "auto", padding: "24px" }}>
           {step === 1 && (
             <CustomerIdentityCheck
               booking={booking}
               onVerified={handleIdentityVerified}
-              onSkip={() => {
-                setIdentityVerified(true);
-                setStep(2);
-              }}
+              onSkip={() => setStep(2)}
             />
           )}
-          
+
           {step === 2 && (
             <HandoverConfirmation
               booking={{ ...booking, ...inspectionData }}
@@ -166,7 +157,7 @@ export default function PickupVerificationModal({ booking, inspectionData, onCom
             />
           )}
         </div>
-        
+
         {/* Footer */}
         {loading && (
           <div style={{
