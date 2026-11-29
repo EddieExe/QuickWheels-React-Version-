@@ -29,7 +29,16 @@ function DealerSuspended() {
             const dealerSnap = await getDoc(dealerRef);
             
             if (dealerSnap.exists()) {
-              const dealerData = dealerSnap.data();
+              // The reason and who suspended are private details (dealers/{id}/private/profile; this dealer can read it).
+              // Older records still have them in the public record, so both are merged.
+              let priv = {};
+              try {
+                const privSnap = await getDoc(doc(db, "dealers", userData.dealerId, "private", "profile"));
+                if (privSnap.exists()) priv = privSnap.data();
+              } catch (e) {
+                console.error("private dealer profile:", e.code || e.message);
+              }
+              const dealerData = { ...dealerSnap.data(), ...priv };
               setSuspensionInfo({
                 suspendedAt: dealerData.suspendedAt?.toDate?.() || new Date(),
                 reason: dealerData.adminActionReason || "Violation of terms of service",

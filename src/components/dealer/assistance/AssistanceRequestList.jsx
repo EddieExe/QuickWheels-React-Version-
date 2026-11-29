@@ -1,5 +1,5 @@
 // src/components/dealer/assistance/AssistanceRequestList.jsx
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { getPendingAssistanceRequests, REQUEST_STATUS, STATUS_META } from "../../../utils/assistanceUtils";
 import { ASSISTANCE_SERVICES } from "../../../utils/assistanceService";
 
@@ -16,21 +16,38 @@ export default function AssistanceRequestList({ dealerId, onSelectRequest }) {
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState("all");
   
-  useEffect(() => {
-    if (!dealerId) return;
-    loadRequests();
-    
-    // Refresh every 30 seconds
-    const interval = setInterval(loadRequests, 30000);
-    return () => clearInterval(interval);
-  }, [dealerId]);
-  
-  const loadRequests = async () => {
+  // FIX: loadRequests was recreated fresh every render (plain const arrow
+  // fn) but referenced inside useEffect without being a dependency —
+  // adding it naively would've retriggered the effect (and the 30s
+  // interval setup) on every single render. Wrapping it in useCallback
+  // keyed on dealerId gives it a stable reference that only changes when
+  // dealerId actually changes, so it can be safely and correctly listed
+  // as a dependency below.
+  const loadRequests = useCallback(async () => {
     setLoading(true);
     const pendingRequests = await getPendingAssistanceRequests(dealerId);
     setRequests(pendingRequests);
     setLoading(false);
-  };
+  }, [dealerId]);
+
+  useEffect(() => {
+    if (!dealerId) return;
+    // FIX (react-hooks/set-state-in-effect): calling loadRequests()
+    // directly here meant its first line (setLoading(true)) ran
+    // synchronously as part of the effect's own execution, triggering an
+    // extra render before the fetch even started. The setInterval call
+    // right below was never flagged because IT only invokes loadRequests
+    // later, via a timer callback — not synchronously inside the effect
+    // body. Using the same timer-based deferral for the initial call
+    // (setTimeout with 0ms) matches that already-correct pattern instead
+    // of introducing a different one.
+    const initial = setTimeout(loadRequests, 0);
+    const interval = setInterval(loadRequests, 30000);
+    return () => {
+      clearTimeout(initial);
+      clearInterval(interval);
+    };
+  }, [dealerId, loadRequests]);
   
   const filteredRequests = requests.filter(req => {
     if (filter === "all") return true;

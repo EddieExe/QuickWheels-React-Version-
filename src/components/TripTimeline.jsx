@@ -13,6 +13,19 @@
 
 import { getStatusTimeline, BOOKING_STATUS, parseBookingDate } from '../utils/statusTransitions';
 
+/* ─────────────────────────────────────────────────────────────
+   Icon set — feather-style inline SVGs (no emoji)
+   ───────────────────────────────────────────────────────────── */
+
+const ICONS = {
+  timeline: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>,
+  pauseCircle: <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="10" y1="15" x2="10" y2="9"/><line x1="14" y1="15" x2="14" y2="9"/></svg>,
+  ban: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>,
+  userX: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="17" y1="8" x2="22" y2="13"/><line x1="22" y1="8" x2="17" y2="13"/></svg>,
+  xCircle: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>,
+  alertTriangle: <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>,
+};
+
 // ── Date formatter ───────────────────────────────────────────
 function formatStepTime(value) {
   if (!value || value === '—') return '—';
@@ -76,7 +89,7 @@ export default function TripTimeline({ booking }) {
   return (
     <div className="dashboard-card">
       <div className="dashboard-card-header">
-        <span className="icon">📋</span>
+        <span className="icon" style={{ display: "inline-flex", color: "#6366f1" }}>{ICONS.timeline}</span>
         <h3>Trip Timeline</h3>
 
         {/* Status badge in header */}
@@ -91,10 +104,13 @@ export default function TripTimeline({ booking }) {
             color: isTerminal ? '#ef4444' : '#f59e0b',
             fontWeight: '700',
             fontFamily: 'Quicksand, sans-serif',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '5px',
           }}>
             {isTerminal
               ? steps[0]?.terminatedLabel || booking.status.replace(/_/g, ' ')
-              : '⏸️ On Hold'}
+              : <>{ICONS.pauseCircle} On Hold</>}
           </span>
         )}
       </div>
@@ -111,10 +127,10 @@ export default function TripTimeline({ booking }) {
           alignItems: 'center',
           gap: '8px',
         }}>
-          <span style={{ fontSize: '18px' }}>
-            {booking.status === BOOKING_STATUS.CANCELLED ? '🚫'
-              : booking.status === BOOKING_STATUS.NO_SHOW ? '👻'
-              : '❌'}
+          <span style={{ display: "inline-flex", color: "#ef4444", flexShrink: 0 }}>
+            {booking.status === BOOKING_STATUS.CANCELLED ? ICONS.ban
+              : booking.status === BOOKING_STATUS.NO_SHOW ? ICONS.userX
+              : ICONS.xCircle}
           </span>
           <div>
             <p style={{
@@ -139,8 +155,9 @@ export default function TripTimeline({ booking }) {
               <p style={{
                 color: '#f97316', fontSize: '11px',
                 margin: '2px 0 0', fontFamily: 'Quicksand, sans-serif',
+                display: 'flex', alignItems: 'center', gap: '5px',
               }}>
-                ⚠️ Penalty applied: ₹{booking.penaltyAmount?.toLocaleString('en-IN')}
+                {ICONS.alertTriangle} Penalty applied: ₹{booking.penaltyAmount?.toLocaleString('en-IN')}
               </p>
             )}
           </div>
@@ -158,10 +175,16 @@ export default function TripTimeline({ booking }) {
           fontSize: '12px',
           color: '#f59e0b',
           fontFamily: 'Quicksand, sans-serif',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '8px',
         }}>
-          ⏸️ Your booking is temporarily on hold.
-          {booking.onHoldReason && ` Reason: ${booking.onHoldReason}`}
-          {' '}Contact support for assistance.
+          <span style={{ display: 'inline-flex', flexShrink: 0 }}>{ICONS.pauseCircle}</span>
+          <span>
+            Your booking is temporarily on hold.
+            {booking.onHoldReason && ` Reason: ${booking.onHoldReason}`}
+            {' '}Contact support for assistance.
+          </span>
         </div>
       )}
 
@@ -171,13 +194,11 @@ export default function TripTimeline({ booking }) {
           const time = resolveStepTime(step.status, booking);
 
           let dotColor = 'rgba(255,255,255,0.1)';
-          let lineColor = 'rgba(255,255,255,0.06)';
           let titleColor = 'rgba(255,255,255,0.3)';
           let timeColor = 'rgba(255,255,255,0.2)';
 
           if (step.completed && !step.terminated) {
             dotColor = '#22c55e';
-            lineColor = 'rgba(34,197,94,0.3)';
             titleColor = 'rgba(255,255,255,0.7)';
             timeColor = 'rgba(255,255,255,0.4)';
           } else if (step.completed && step.terminated) {
@@ -186,8 +207,7 @@ export default function TripTimeline({ booking }) {
             titleColor = 'rgba(255,255,255,0.45)';
             timeColor = 'rgba(255,255,255,0.25)';
           } else if (step.current && !step.terminated) {
-            dotColor = '#4ce3f7';
-            lineColor = 'rgba(76,227,247,0.2)';
+            dotColor = '#8b5cf6';
             titleColor = '#fff';
             timeColor = 'rgba(255,255,255,0.5)';
           } else if (step.current && step.terminated) {
@@ -237,10 +257,10 @@ export default function TripTimeline({ booking }) {
                     marginLeft: '8px',
                     fontSize: '9px',
                     padding: '2px 7px',
-                    background: 'rgba(76,227,247,0.12)',
-                    border: '1px solid rgba(76,227,247,0.25)',
+                    background: 'rgba(139,92,246,0.12)',
+                    border: '1px solid rgba(139,92,246,0.25)',
                     borderRadius: '8px',
-                    color: '#4ce3f7',
+                    color: '#8b5cf6',
                     fontWeight: '700',
                     fontFamily: 'Quicksand, sans-serif',
                   }}>
@@ -286,7 +306,7 @@ export default function TripTimeline({ booking }) {
                 width: `${progressPct}%`,
                 background: isOnHold
                   ? 'linear-gradient(90deg, #f59e0b, #fbbf24)'
-                  : 'linear-gradient(90deg, #3b82f6, #4ce3f7)',
+                  : 'linear-gradient(90deg, #6366f1, #a855f7)',
                 borderRadius: '3px',
                 transition: 'width 0.6s ease',
               }}
@@ -301,12 +321,15 @@ export default function TripTimeline({ booking }) {
               Start
             </span>
             <span style={{
-              color: isOnHold ? '#f59e0b' : '#4ce3f7',
+              color: isOnHold ? '#f59e0b' : '#8b5cf6',
               fontSize: '10px',
               fontWeight: '700',
               fontFamily: 'Quicksand, sans-serif',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
             }}>
-              {isOnHold ? '⏸️ On Hold' : `${progressPct}% Complete`}
+              {isOnHold ? <>{ICONS.pauseCircle} On Hold</> : `${progressPct}% Complete`}
             </span>
             <span style={{ color: 'rgba(255,255,255,0.3)', fontSize: '10px', fontFamily: 'Quicksand, sans-serif' }}>
               Finish

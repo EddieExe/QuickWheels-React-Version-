@@ -16,8 +16,16 @@ export const BOOKING_STATUS = {
   CONFIRMED: "confirmed",
   UPCOMING_TRIP: "upcoming_trip",
   PICKUP_AWAITED: "pickup_awaited",
-  ONGOING_TRIP: "ongoing_trip",
-  RETURN_PENDING: "return_pending",
+  // ── Pickup pipeline (each step unlocks the next; see bookingFlow.js) ──
+  PICKED_UP: "picked_up", // customer has arrived / car handed over for inspection
+  PICKUP_INSPECTED: "pickup_inspected", // condition photos + checklist saved
+  PICKUP_VERIFIED: "pickup_verified", // identity checked + handover signed
+  ONGOING_TRIP: "ongoing_trip", // base rental payment received, trip running
+  RETURN_PENDING: "return_pending", // return day (set automatically)
+  // ── Return pipeline ──
+  DRIVER_ARRIVED: "driver_arrived", // customer is back with the car
+  RETURN_INSPECTED: "return_inspected", // return condition + extra charges calculated
+  EXTRA_CHARGES: "extra_charges", // charges approved/invoiced, awaiting settlement
   JOURNEY_COMPLETED: "completed",
   CANCELLED: "cancelled",
   ON_HOLD: "on_hold",
@@ -48,7 +56,7 @@ export const STATUS_META = {
     canAccessDashboard: false,
   },
   [BOOKING_STATUS.UPCOMING_TRIP]: {
-    label: "Upcoming Trip",
+    label: "Upcoming",
     icon: "📅",
     color: "#4ce3f7",
     bg: "rgba(76,227,247,0.1)",
@@ -58,12 +66,42 @@ export const STATUS_META = {
     canAccessDashboard: true,
   },
   [BOOKING_STATUS.PICKUP_AWAITED]: {
-    label: "Pickup Awaited",
+    label: "Waiting for Pickup",
     icon: "🔑",
     color: "#f59e0b",
     bg: "rgba(245,158,11,0.1)",
     border: "rgba(245,158,11,0.25)",
-    description: "Waiting for pickup confirmation",
+    description: "Waiting for the customer to collect the car",
+    phase: "pickup",
+    canAccessDashboard: true,
+  },
+  [BOOKING_STATUS.PICKED_UP]: {
+    label: "Car Picked Up",
+    icon: "🤝",
+    color: "#38bdf8",
+    bg: "rgba(56,189,248,0.1)",
+    border: "rgba(56,189,248,0.25)",
+    description: "Customer has arrived — pickup inspection is next",
+    phase: "pickup",
+    canAccessDashboard: true,
+  },
+  [BOOKING_STATUS.PICKUP_INSPECTED]: {
+    label: "Pickup Inspected",
+    icon: "📸",
+    color: "#22d3ee",
+    bg: "rgba(34,211,238,0.1)",
+    border: "rgba(34,211,238,0.25)",
+    description: "Car condition recorded — identity check and handover next",
+    phase: "pickup",
+    canAccessDashboard: true,
+  },
+  [BOOKING_STATUS.PICKUP_VERIFIED]: {
+    label: "Pickup Verified",
+    icon: "✍️",
+    color: "#2dd4bf",
+    bg: "rgba(45,212,191,0.1)",
+    border: "rgba(45,212,191,0.25)",
+    description: "Identity verified and handover signed — payment next",
     phase: "pickup",
     canAccessDashboard: true,
   },
@@ -78,12 +116,42 @@ export const STATUS_META = {
     canAccessDashboard: true,
   },
   [BOOKING_STATUS.RETURN_PENDING]: {
-    label: "Return Pending",
+    label: "Return Due",
     icon: "🔄",
     color: "#f59e0b",
     bg: "rgba(245,158,11,0.1)",
     border: "rgba(245,158,11,0.25)",
     description: "Car return expected today",
+    phase: "return",
+    canAccessDashboard: true,
+  },
+  [BOOKING_STATUS.DRIVER_ARRIVED]: {
+    label: "Driver Arrived Back",
+    icon: "🏁",
+    color: "#fb923c",
+    bg: "rgba(251,146,60,0.1)",
+    border: "rgba(251,146,60,0.25)",
+    description: "Customer is back with the car — return inspection next",
+    phase: "return",
+    canAccessDashboard: true,
+  },
+  [BOOKING_STATUS.RETURN_INSPECTED]: {
+    label: "Return Inspected",
+    icon: "🔍",
+    color: "#f97316",
+    bg: "rgba(249,115,22,0.1)",
+    border: "rgba(249,115,22,0.25)",
+    description: "Return condition recorded — review charges next",
+    phase: "return",
+    canAccessDashboard: true,
+  },
+  [BOOKING_STATUS.EXTRA_CHARGES]: {
+    label: "Extra Charges Due",
+    icon: "💰",
+    color: "#ef4444",
+    bg: "rgba(239,68,68,0.1)",
+    border: "rgba(239,68,68,0.25)",
+    description: "Charges approved — awaiting settlement",
     phase: "return",
     canAccessDashboard: true,
   },
@@ -150,28 +218,53 @@ export const VALID_TRANSITIONS = {
   [BOOKING_STATUS.CONFIRMED]: [
     BOOKING_STATUS.UPCOMING_TRIP,
     BOOKING_STATUS.PICKUP_AWAITED, // skip upcoming if booking made same-day
+    BOOKING_STATUS.PICKED_UP, // early handover before the scheduler's pickup day
     BOOKING_STATUS.ON_HOLD,
     BOOKING_STATUS.CANCELLED,
   ],
   [BOOKING_STATUS.UPCOMING_TRIP]: [
     BOOKING_STATUS.PICKUP_AWAITED,
+    BOOKING_STATUS.PICKED_UP,
     BOOKING_STATUS.ON_HOLD,
     BOOKING_STATUS.CANCELLED,
   ],
   [BOOKING_STATUS.PICKUP_AWAITED]: [
-    BOOKING_STATUS.ONGOING_TRIP,
+    BOOKING_STATUS.PICKED_UP,
+    BOOKING_STATUS.ONGOING_TRIP, // legacy direct path (confirmPickup in bookingStatus.js)
     BOOKING_STATUS.NO_SHOW,
+    BOOKING_STATUS.CANCELLED,
+  ],
+  // ── Pickup pipeline: strictly sequential ──
+  [BOOKING_STATUS.PICKED_UP]: [
+    BOOKING_STATUS.PICKUP_INSPECTED,
+    BOOKING_STATUS.CANCELLED,
+  ],
+  [BOOKING_STATUS.PICKUP_INSPECTED]: [
+    BOOKING_STATUS.PICKUP_VERIFIED,
+    BOOKING_STATUS.CANCELLED,
+  ],
+  [BOOKING_STATUS.PICKUP_VERIFIED]: [
+    BOOKING_STATUS.ONGOING_TRIP, // only reachable via "payment received"
     BOOKING_STATUS.CANCELLED,
   ],
   [BOOKING_STATUS.ONGOING_TRIP]: [
     BOOKING_STATUS.RETURN_PENDING,
-    BOOKING_STATUS.JOURNEY_COMPLETED, // direct complete if return same day
+    BOOKING_STATUS.DRIVER_ARRIVED, // customer returns early
+    BOOKING_STATUS.JOURNEY_COMPLETED, // legacy direct complete (bookingStatus.confirmDropoff)
     BOOKING_STATUS.CANCELLED,
   ],
   [BOOKING_STATUS.RETURN_PENDING]: [
+    BOOKING_STATUS.DRIVER_ARRIVED,
     BOOKING_STATUS.JOURNEY_COMPLETED,
     BOOKING_STATUS.CANCELLED,
   ],
+  // ── Return pipeline: strictly sequential ──
+  [BOOKING_STATUS.DRIVER_ARRIVED]: [BOOKING_STATUS.RETURN_INSPECTED],
+  [BOOKING_STATUS.RETURN_INSPECTED]: [
+    BOOKING_STATUS.EXTRA_CHARGES, // charges > 0: approved + invoiced
+    BOOKING_STATUS.JOURNEY_COMPLETED, // charges == 0: nothing to settle
+  ],
+  [BOOKING_STATUS.EXTRA_CHARGES]: [BOOKING_STATUS.JOURNEY_COMPLETED],
   [BOOKING_STATUS.ON_HOLD]: [
     BOOKING_STATUS.CONFIRMED,
     BOOKING_STATUS.CANCELLED,
@@ -183,11 +276,48 @@ export const VALID_TRANSITIONS = {
   [BOOKING_STATUS.REJECTED]: [],
 };
 
+// ── Legacy status normalisation ─────────────────────────────
+/**
+ * The old dealer flow wrote the literal string "active" for several
+ * different moments (right after pickup INSPECTION, again after pickup
+ * verification, and it stayed "active" through the whole return). Rather
+ * than migrate existing documents, derive the real stage from the flags
+ * that flow already wrote. Every reader (dashboards, scheduler, the
+ * transition function) should call this instead of reading booking.status
+ * directly, so old and new bookings behave identically.
+ */
+export const LEGACY_ACTIVE_STATUS = "active";
+
+export function normalizeBookingStatus(booking) {
+  if (!booking) return BOOKING_STATUS.PENDING_APPROVAL;
+  const s = booking.status;
+  if (s !== LEGACY_ACTIVE_STATUS) return s;
+  if (booking.returnVerified) return BOOKING_STATUS.JOURNEY_COMPLETED;
+  if (booking.returnInspected) return BOOKING_STATUS.RETURN_INSPECTED;
+  if (booking.pickupVerified) return BOOKING_STATUS.ONGOING_TRIP;
+  if (booking.pickupInspected) return BOOKING_STATUS.PICKUP_INSPECTED;
+  return BOOKING_STATUS.ONGOING_TRIP;
+}
+
 // ── Date Parser ─────────────────────────────────────────────
 /**
  * Safely parse any date format Firestore or the app might produce.
  * Returns a JS Date, or null if unparseable.
  */
+/**
+ * When a customer becomes a no-show, in epoch ms (or null). A date-only pickup date
+ * means "any time that day", so it is the END of that day (India time) + 2h grace;
+ * a pickup with a time of day is pickup time + 2h. Same rule as the Cloud Function.
+ */
+export function noShowDeadlineMs(booking) {
+  const raw = booking?.pickupDate;
+  if (typeof raw === "string" && /^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    return new Date(`${raw}T23:59:59.999+05:30`).getTime() + 2 * 60 * 60 * 1000;
+  }
+  const pickup = parseBookingDate(raw);
+  return pickup ? pickup.getTime() + 2 * 60 * 60 * 1000 : null;
+}
+
 export function parseBookingDate(value) {
   if (!value) return null;
 
@@ -249,15 +379,17 @@ export const AUTO_TRANSITION_RULES = [
     condition: (b) => {
       if (b.status !== BOOKING_STATUS.PICKUP_AWAITED) return false;
       if (b.pickupConfirmed) return false; // Rule 1 already handled this
-      const pickup = parseBookingDate(b.pickupDate);
-      if (!pickup) return false;
-      return Date.now() >= pickup.getTime() + 2 * 60 * 60 * 1000;
+      const deadline = noShowDeadlineMs(b);
+      return deadline !== null && Date.now() >= deadline;
     },
     newStatus: BOOKING_STATUS.NO_SHOW,
     reason: "Customer did not show up within 2 hours of pickup time",
     notifyUser: true,
     sideEffect: "noShowPenalty",
-    penaltyPercent: 50,
+    // Informational only — the real amount comes from calculateNoShowPenalty()
+    // in paymentConfig.js (20% of total, $20 minimum). This used to say 50,
+    // which no code path actually charged.
+    penaltyPercent: 20,
   },
 
   // ── 3. Dropoff confirmed → Completed (highest priority on RETURN_PENDING)
@@ -292,7 +424,7 @@ export const AUTO_TRANSITION_RULES = [
   {
     key: "ongoingToReturnPending",
     condition: (b) => {
-      if (b.status !== BOOKING_STATUS.ONGOING_TRIP) return false;
+      if (normalizeBookingStatus(b) !== BOOKING_STATUS.ONGOING_TRIP) return false;
       const dropoff = parseBookingDate(b.dropoffDate);
       if (!dropoff) return false;
       const now = Date.now();
@@ -357,7 +489,7 @@ export const AUTO_TRANSITION_RULES = [
 
       const createdAt = parseBookingDate(b.createdAt);
       if (!createdAt) return false;
-      return Date.now() >= createdAt.getTime() + 1 * 60 * 1000;
+      return Date.now() >= createdAt.getTime() + 60 * 60 * 1000;
     },
     newStatus: BOOKING_STATUS.CONFIRMED,
     reason: "Auto-confirmed after approval deadline",
@@ -371,7 +503,32 @@ export const AUTO_TRANSITION_RULES = [
  * Terminal/hold statuses show a meaningful description rather
  * than silently freezing the timeline.
  */
-export function getStatusTimeline(booking) {
+// The visual timeline keeps its 7 coarse steps (existing UI depends on that
+// width). The finer-grained pickup/return sub-stages collapse onto the
+// nearest coarse step so nothing downstream needs to change.
+const TIMELINE_ALIAS = {
+  [BOOKING_STATUS.PICKED_UP]: BOOKING_STATUS.PICKUP_AWAITED,
+  [BOOKING_STATUS.PICKUP_INSPECTED]: BOOKING_STATUS.PICKUP_AWAITED,
+  [BOOKING_STATUS.PICKUP_VERIFIED]: BOOKING_STATUS.PICKUP_AWAITED,
+  [BOOKING_STATUS.DRIVER_ARRIVED]: BOOKING_STATUS.RETURN_PENDING,
+  [BOOKING_STATUS.RETURN_INSPECTED]: BOOKING_STATUS.RETURN_PENDING,
+  [BOOKING_STATUS.EXTRA_CHARGES]: BOOKING_STATUS.RETURN_PENDING,
+};
+const timelineKey = (s) => TIMELINE_ALIAS[s] || s;
+
+export function getStatusTimeline(rawBooking) {
+  const normalized = normalizeBookingStatus(rawBooking);
+  const booking = {
+    ...rawBooking,
+    status: timelineKey(normalized),
+    previousStatus: rawBooking.previousStatus
+      ? timelineKey(
+          rawBooking.previousStatus === LEGACY_ACTIVE_STATUS
+            ? BOOKING_STATUS.ONGOING_TRIP
+            : rawBooking.previousStatus,
+        )
+      : rawBooking.previousStatus,
+  };
   const steps = [
     {
       status: BOOKING_STATUS.PENDING_APPROVAL,
@@ -451,10 +608,32 @@ export function isActiveStatus(status) {
     BOOKING_STATUS.CONFIRMED,
     BOOKING_STATUS.UPCOMING_TRIP,
     BOOKING_STATUS.PICKUP_AWAITED,
+    BOOKING_STATUS.PICKED_UP,
+    BOOKING_STATUS.PICKUP_INSPECTED,
+    BOOKING_STATUS.PICKUP_VERIFIED,
     BOOKING_STATUS.ONGOING_TRIP,
     BOOKING_STATUS.RETURN_PENDING,
+    BOOKING_STATUS.DRIVER_ARRIVED,
+    BOOKING_STATUS.RETURN_INSPECTED,
+    BOOKING_STATUS.EXTRA_CHARGES,
+    LEGACY_ACTIVE_STATUS,
   ].includes(status);
 }
+
+/**
+ * Statuses where the customer has the car (or has just returned it) and the
+ * booking should count as a live trip: revenue, "active trips" filters, and
+ * late-return counters all use this one list instead of hard-coding "active".
+ * pickup_verified is deliberately excluded — payment has not been received yet.
+ */
+export const TRIP_IN_PROGRESS_STATUSES = [
+  BOOKING_STATUS.ONGOING_TRIP,
+  BOOKING_STATUS.RETURN_PENDING,
+  BOOKING_STATUS.DRIVER_ARRIVED,
+  BOOKING_STATUS.RETURN_INSPECTED,
+  BOOKING_STATUS.EXTRA_CHARGES,
+  LEGACY_ACTIVE_STATUS,
+];
 
 export function canAccessDashboard(status) {
   return STATUS_META[status]?.canAccessDashboard ?? false;
@@ -466,7 +645,7 @@ export function minutesUntilNextTransition(booking) {
   const dropoff = parseBookingDate(booking.dropoffDate);
   const now = Date.now();
 
-  switch (booking.status) {
+  switch (normalizeBookingStatus(booking)) {
     case BOOKING_STATUS.PENDING_APPROVAL: {
       if (booking.approvalDeadline) {
         const deadline = parseBookingDate(booking.approvalDeadline);
@@ -493,8 +672,8 @@ export function minutesUntilNextTransition(booking) {
       return Math.max(0, Math.round((pickup.getTime() - now) / 60000));
     }
     case BOOKING_STATUS.PICKUP_AWAITED: {
-      if (!pickup) return null;
-      const noShowTime = pickup.getTime() + 2 * 60 * 60 * 1000;
+      const noShowTime = noShowDeadlineMs(booking);
+      if (noShowTime === null) return null;
       return Math.max(0, Math.round((noShowTime - now) / 60000));
     }
     case BOOKING_STATUS.ONGOING_TRIP: {

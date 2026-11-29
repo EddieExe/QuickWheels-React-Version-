@@ -8,6 +8,7 @@ import {
   REQUEST_STATUS,
 } from "../../utils/assistanceUtils";
 import { renderIcon } from "../../utils/iconRenderer";
+import useMoney from "../../hooks/useMoney";
 
 const T = {
   cyan: "#4ce3f7",
@@ -99,7 +100,6 @@ function FilterTabs({ options, value, onChange, color = T.cyan }) {
             style={{
               padding: "8px 16px",
               borderRadius: "10px",
-              border: "none",
               fontFamily: "Quicksand,sans-serif",
               background: isActive ? `linear-gradient(135deg, ${color}20, ${color}08)` : "transparent",
               color: isActive ? color : "rgba(255,255,255,0.4)",
@@ -318,6 +318,7 @@ const STATUS_META = {
 };
 
 export default function AdminExtensionRequests({ bookings = [] }) {
+  const { money } = useMoney();
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState("pending");
@@ -493,7 +494,7 @@ export default function AdminExtensionRequests({ bookings = [] }) {
           label="Approved"
           value={summary.approved}
           color={T.green}
-          subtitle={`${formatCurrency(summary.approvedRevenue, "$")} total revenue`}
+          subtitle={`${money(summary.approvedRevenue)} total revenue`}
           icon={
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#22c55e" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
               <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
@@ -792,7 +793,7 @@ export default function AdminExtensionRequests({ bookings = [] }) {
                         fontWeight: "800",
                         fontSize: "15px",
                       }}>
-                        {formatCurrency(r.proposedCharge, "$")}
+                        {money(r.proposedCharge)}
                       </p>
                       <p style={{
                         margin: "2px 0 0",
@@ -932,7 +933,7 @@ export default function AdminExtensionRequests({ bookings = [] }) {
                         </p>
                         {[
                           ["Requested Days", `${r.requestedDays} day${r.requestedDays > 1 ? 's' : ''}`],
-                          ["Proposed Charge", formatCurrency(r.proposedCharge, "$")],
+                          ["Proposed Charge", money(r.proposedCharge)],
                           ["Reason", r.reason || "Not provided"],
                         ].filter(([, v]) => v).map(([label, value]) => (
                           <div key={label} style={{
@@ -943,7 +944,6 @@ export default function AdminExtensionRequests({ bookings = [] }) {
                           }}>
                             <span style={{ color: "rgba(255,255,255,0.35)", fontSize: "11px" }}>{label}</span>
                             <span style={{
-                              color: "rgba(255,255,255,0.8)",
                               fontSize: "11px",
                               fontWeight: label === "Proposed Charge" ? "700" : "400",
                               color: label === "Proposed Charge" ? T.green : "rgba(255,255,255,0.8)",
@@ -1019,7 +1019,6 @@ export default function AdminExtensionRequests({ bookings = [] }) {
                           style={{
                             padding: "8px 18px",
                             borderRadius: "10px",
-                            border: "none",
                             background: "rgba(34,197,94,0.12)",
                             border: "1px solid rgba(34,197,94,0.25)",
                             color: T.green,
@@ -1057,7 +1056,6 @@ export default function AdminExtensionRequests({ bookings = [] }) {
                           style={{
                             padding: "8px 18px",
                             borderRadius: "10px",
-                            border: "none",
                             background: "rgba(239,68,68,0.08)",
                             border: "1px solid rgba(239,68,68,0.2)",
                             color: T.red,

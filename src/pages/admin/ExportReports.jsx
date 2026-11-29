@@ -5,6 +5,8 @@ import { saveAs } from "file-saver";
 import { useAuth } from "../../context/AuthContext";
 import { PERMISSIONS } from "../../utils/adminUtils.jsx";
 import PermissionGuard from "../../components/PermissionGuard";
+import useMoney from "../../hooks/useMoney";
+import { bookingRevenueUsd, sumRevenueUsd, countRevenueBookings, revenueDate, isRevenueBooking } from "../../utils/revenueUtils";
 
 const T = {
   cyan: "#4ce3f7",
@@ -18,6 +20,11 @@ const T = {
 
 export default function ExportReports({ bookings = [], users = [], dealers = [], cars = [] }) {
   const { adminRole } = useAuth();
+  // Stored amounts (booking.total, car.price) are canonical USD. Exports are written
+  // in the admin's selected currency, and every money column says which one, so a
+  // downloaded sheet can never be mistaken for a different currency.
+  const { currency, rate } = useMoney();
+  const inCurrency = (usd) => Math.round((Number(usd) || 0) * rate * 100) / 100;
   const [exportType, setExportType] = useState("bookings");
   const [dateRange, setDateRange] = useState("all");
   const [status, setStatus] = useState("all");
@@ -90,7 +97,7 @@ export default function ExportReports({ bookings = [], users = [], dealers = [],
           "Pickup Date": b.pickupDate,
           "Dropoff Date": b.dropoffDate,
           "Duration (Days)": b.days,
-          "Total Amount": b.total,
+          [`Total Amount (${currency})`]: inCurrency(b.total),
           Status: b.status,
           "Created At": b.createdAt?.toDate?.()?.toLocaleString("en-IN") || "",
           "Cancelled By": b.cancelledBy || "",
@@ -126,7 +133,7 @@ export default function ExportReports({ bookings = [], users = [], dealers = [],
         return data.map((c) => ({
           Model: c.model,
           Type: c.type,
-          "Price/Day": c.price,
+          [`Price/Day (${currency})`]: inCurrency(c.price),
           Seats: c.seats,
           Transmission: c.transmission,
           Fuel: c.fuel,
@@ -137,8 +144,10 @@ export default function ExportReports({ bookings = [], users = [], dealers = [],
 
       case "revenue": {
         const revenueByMonth = {};
-        data.forEach((b) => {
-          const date = b.createdAt?.toDate ? b.createdAt.toDate() : new Date(b.createdAt);
+        // Same rule as every screen: only trips that really started count, dated by pickup.
+        data.filter(isRevenueBooking).forEach((b) => {
+          const date = revenueDate(b);
+          if (!date) return;
           const monthKey = `${date.getFullYear()}-${date.getMonth() + 1}`;
           const monthName = date.toLocaleString("default", {
             month: "long",
@@ -148,15 +157,15 @@ export default function ExportReports({ bookings = [], users = [], dealers = [],
           if (!revenueByMonth[monthKey]) {
             revenueByMonth[monthKey] = { month: monthName, revenue: 0, bookings: 0 };
           }
-          revenueByMonth[monthKey].revenue += b.total || 0;
+          revenueByMonth[monthKey].revenue += bookingRevenueUsd(b);
           revenueByMonth[monthKey].bookings++;
         });
 
         return Object.values(revenueByMonth).map((r) => ({
           Month: r.month,
-          Revenue: r.revenue,
+          [`Revenue (${currency})`]: inCurrency(r.revenue),
           Bookings: r.bookings,
-          "Avg per Booking": r.bookings > 0 ? r.revenue / r.bookings : 0,
+          [`Avg per Booking (${currency})`]: inCurrency(r.bookings > 0 ? r.revenue / r.bookings : 0),
         }));
       }
       default:
@@ -170,7 +179,7 @@ export default function ExportReports({ bookings = [], users = [], dealers = [],
 
     for (const row of data) {
       const values = headers.map((header) => {
-        const value = row[header] || "";
+        const value = row[header] ?? "";
         return `"${String(value).replace(/"/g, '""')}"`;
       });
       csvRows.push(values.join(","));

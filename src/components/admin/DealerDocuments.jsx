@@ -1,11 +1,11 @@
 // src/components/admin/DealerDocuments.jsx
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import {
-  doc, getDoc, updateDoc, collection,
+  doc, getDoc, updateDoc, setDoc, collection,
   addDoc, onSnapshot, Timestamp,
 } from "firebase/firestore";
 import {
-  ref, uploadBytesResumable, getDownloadURL, deleteObject,
+  ref, getDownloadURL,
 } from "firebase/storage";
 import { db, storage } from "../../firebase";
 import { useAuth } from "../../context/AuthContext";
@@ -101,121 +101,77 @@ export default function DealerDocuments({ dealer, onClose }) {
   const { user } = useAuth();
   const [docs, setDocs]             = useState({});
   const [loading, setLoading]       = useState(true);
-  const [uploading, setUploading]   = useState({});
-  const [progress, setProgress]     = useState({});
   const [actionDoc, setActionDoc]   = useState(null); 
   const [noteText, setNoteText]     = useState("");
   const [saving, setSaving]         = useState(false);
-  const fileInputRefs               = useRef({});
 
+  // The public dealer record holds each document's status, dates and file location. Who uploaded it, the file name,
+  // who verified or rejected it, and the notes are private details (dealers/{id}/private/documents). Both are
+  // merged here (private wins), so this screen shows everything as before.
   useEffect(() => {
     if (!dealer?.id) return;
+    let pub = {};
+    let priv = {};
+    const publish = () => {
+      const out = {};
+      Object.keys(pub).forEach((id) => { out[id] = { ...pub[id], ...(priv[id] || {}) }; });
+      setDocs(out);
+    };
     const unsub = onSnapshot(
       doc(db, "dealers", dealer.id),
       snap => {
         if (snap.exists()) {
-          setDocs(snap.data().documents || {});
+          pub = snap.data().documents || {};
+          publish();
         }
         setLoading(false);
       },
       err => { console.error(err); setLoading(false); }
     );
-    return () => unsub();
+    const unsubPrivate = onSnapshot(
+      doc(db, "dealers", dealer.id, "private", "documents"),
+      snap => { priv = snap.exists() ? snap.data() : {}; publish(); },
+      err => console.error("Private document details:", err)
+    );
+    return () => { unsub(); unsubPrivate(); };
   }, [dealer?.id]);
 
-  async function handleUpload(docId, file) {
-    if (!file) return;
+  // Documents belong to the dealer: only the dealer can add, replace or delete them (Documents tab in the
+  // dealer dashboard). The admin can open them and decide: Verify or Reject.
 
-    const maxMB = 10;
-    if (file.size > maxMB * 1024 * 1024) {
-      alert(`File too large. Maximum size is ${maxMB}MB.`);
-      return;
-    }
-
-    setUploading(p => ({ ...p, [docId]: true }));
-    setProgress(p => ({ ...p, [docId]: 0 }));
-
+  // Opens a document in a new tab. Works through the signed-in session, so no public link is needed.
+  // (Very old uploads without a saved file path still open through their saved link.)
+  async function openDoc(docData) {
+    const tab = window.open("", "_blank");
     try {
-      const ext      = file.name.split(".").pop();
-      const path     = `dealers/${dealer.id}/documents/${docId}_${Date.now()}.${ext}`;
-      const storageRef = ref(storage, path);
-      const task     = uploadBytesResumable(storageRef, file);
-
-      await new Promise((resolve, reject) => {
-        task.on(
-          "state_changed",
-          snap => setProgress(p => ({ ...p, [docId]: Math.round((snap.bytesTransferred / snap.totalBytes) * 100) })),
-          reject,
-          resolve
-        );
-      });
-
-      const url = await getDownloadURL(storageRef);
-
-      const docData = {
-        url,
-        storagePath: path,
-        fileName:    file.name,
-        fileType:    file.type,
-        fileSize:    file.size,
-        status:      "uploaded",
-        uploadedAt:  Timestamp.now(),
-        verifiedAt:  null,
-        verifiedBy:  null,
-        rejectedAt:  null,
-        rejectedBy:  null,
-        rejectionNote: "",
-        adminNotes:  "",
-      };
-
-      await updateDoc(doc(db, "dealers", dealer.id), {
-        [`documents.${docId}`]: docData,
-        updatedAt: Timestamp.now(),
-      });
-
-      await addDoc(collection(db, "admin_audit_logs"), {
-        action:      "document_uploaded",
-        dealerId:    dealer.id,
-        dealerName:  dealer.businessName,
-        documentId:  docId,
-        uploadedBy:  user?.email || "dealer",
-        createdAt:   Timestamp.now(),
-      });
-
+      const link = docData?.storagePath
+        ? await getDownloadURL(ref(storage, docData.storagePath))
+        : docData?.url;
+      if (!link) throw new Error("No file");
+      if (tab) tab.location.href = link;
+      else window.open(link, "_blank");
     } catch (err) {
-      console.error("Upload error:", err);
-      alert("Upload failed. Please try again.");
-    } finally {
-      setUploading(p => ({ ...p, [docId]: false }));
-      setProgress(p => ({ ...p, [docId]: 0 }));
+      console.error("Open document failed:", err);
+      if (tab) tab.close();
+      alert("Could not open this document.");
     }
   }
 
   async function handleVerify(docId) {
     setSaving(true);
     try {
+      // Private details first (who verified it, notes cleared), then the public status.
+      await setDoc(doc(db, "dealers", dealer.id, "private", "documents"), {
+        [docId]: { verifiedBy: user?.email || "admin", rejectedBy: null, rejectionNote: "" },
+      }, { merge: true });
       await updateDoc(doc(db, "dealers", dealer.id), {
         [`documents.${docId}.status`]:     "verified",
         [`documents.${docId}.verifiedAt`]: Timestamp.now(),
-        [`documents.${docId}.verifiedBy`]: user?.email || "admin",
         [`documents.${docId}.rejectedAt`]: null,
-        [`documents.${docId}.rejectionNote`]: "",
         updatedAt: Timestamp.now(),
       });
 
-      const allVerified = REQUIRED_DOCS
-        .filter(d => d.required)
-        .every(d => {
-          if (d.id === docId) return true;
-          return docs[d.id]?.status === "verified";
-        });
-
-      if (allVerified) {
-        await updateDoc(doc(db, "dealers", dealer.id), {
-          documentsVerified: true,
-          documentsVerifiedAt: Timestamp.now(),
-        });
-      }
+      // Whether the dealer as a whole is now "verified" (visible to customers) is decided by the server.
 
       await addDoc(collection(db, "admin_audit_logs"), {
         action: "document_verified", dealerId: dealer.id,
@@ -233,11 +189,13 @@ export default function DealerDocuments({ dealer, onClose }) {
     if (!actionDoc || !noteText.trim()) return;
     setSaving(true);
     try {
+      // Private details first (the reason is what the dealer is told), then the public status.
+      await setDoc(doc(db, "dealers", dealer.id, "private", "documents"), {
+        [actionDoc.docId]: { rejectedBy: user?.email || "admin", rejectionNote: noteText, verifiedBy: null },
+      }, { merge: true });
       await updateDoc(doc(db, "dealers", dealer.id), {
         [`documents.${actionDoc.docId}.status`]:        "rejected",
         [`documents.${actionDoc.docId}.rejectedAt`]:    Timestamp.now(),
-        [`documents.${actionDoc.docId}.rejectedBy`]:    user?.email || "admin",
-        [`documents.${actionDoc.docId}.rejectionNote`]: noteText,
         [`documents.${actionDoc.docId}.verifiedAt`]:    null,
         updatedAt: Timestamp.now(),
       });
@@ -388,8 +346,6 @@ export default function DealerDocuments({ dealer, onClose }) {
           const docData   = docs[docDef.id];
           const status    = docData?.status || "missing";
           const style     = STATUS_STYLES[status] || STATUS_STYLES.missing;
-          const isUploading = uploading[docDef.id];
-          const uploadPct   = progress[docDef.id] || 0;
           const isPDF     = docData?.fileType === "application/pdf";
 
           return (
@@ -452,25 +408,24 @@ export default function DealerDocuments({ dealer, onClose }) {
                 <div style={{ display: "flex", gap: "8px", alignItems: "center", flexShrink: 0, paddingLeft: "10px" }}>
                   
                   {/* View Asset */}
-                  {docData?.url && (
-                    <a
-                      href={docData.url}
-                      target="_blank"
-                      rel="noreferrer"
+                  {(docData?.storagePath || docData?.url) && (
+                    <button
+                      type="button"
+                      onClick={() => openDoc(docData)}
                       className="dm-btn"
                       style={{
-                        padding: "7px 12px", borderRadius: "8px", textDecoration: "none",
+                        padding: "7px 12px", borderRadius: "8px", textDecoration: "none", fontFamily: "inherit",
                         background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)",
                         color: "rgba(255,255,255,0.7)", fontSize: "12px", fontWeight: "700",
                       }}
                     >
                       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
                       {isPDF ? "PDF" : "View"}
-                    </a>
+                    </button>
                   )}
 
                   {/* Accept Node */}
-                  {(status === "uploaded" || status === "rejected") && (
+                  {(status === "pending" || status === "uploaded" || status === "rejected") && (
                     <button
                       onClick={() => handleVerify(docDef.id)}
                       disabled={saving}
@@ -484,7 +439,7 @@ export default function DealerDocuments({ dealer, onClose }) {
                   )}
 
                   {/* Reject Mutation Trigger */}
-                  {(status === "uploaded" || status === "verified") && (
+                  {(status === "pending" || status === "uploaded" || status === "verified") && (
                     <button
                       onClick={() => setActionDoc({ docId: docDef.id, type: "reject" })}
                       className="dm-btn"
@@ -496,49 +451,14 @@ export default function DealerDocuments({ dealer, onClose }) {
                     >Reject</button>
                   )}
 
-                  {/* Operational Upload Gateway */}
-                  <div>
-                    <input
-                      type="file"
-                      accept={docDef.accept}
-                      style={{ display: "none" }}
-                      ref={el => fileInputRefs.current[docDef.id] = el}
-                      onChange={e => {
-                        const file = e.target.files?.[0];
-                        if (file) handleUpload(docDef.id, file);
-                        e.target.value = "";
-                      }}
-                    />
-                    <button
-                      onClick={() => fileInputRefs.current[docDef.id]?.click()}
-                      disabled={isUploading}
-                      className="dm-btn"
-                      style={{
-                        padding: "7px 12px", borderRadius: "8px",
-                        background: status === "missing" ? "linear-gradient(135deg, #9f1239 0%, #f43f5e 100%)" : "rgba(255,255,255,0.03)", 
-                        border: status === "missing" ? "none" : "1px solid rgba(255,255,255,0.08)",
-                        boxShadow: status === "missing" ? "0 4px 12px rgba(244,63,94,0.15)" : "none",
-                        color: status === "missing" ? "#fff" : "rgba(255,255,255,0.5)", 
-                        fontFamily: "inherit", fontWeight: "700", fontSize: "12px",
-                      }}
-                    >
-                      {isUploading ? `${uploadPct}%` : status === "missing" ? "Upload" : "Replace"}
-                    </button>
-                  </div>
+                  {status === "missing" && (
+                    <span style={{ fontSize: "12px", color: "rgba(255,255,255,0.4)", fontWeight: 600 }}>
+                      Waiting for the dealer to upload
+                    </span>
+                  )}
 
                 </div>
               </div>
-
-              {/* Progress Track Injector */}
-              {isUploading && (
-                <div style={{ height: "2px", background: "rgba(255,255,255,0.03)" }}>
-                  <div style={{
-                    height: "100%", width: `${uploadPct}%`,
-                    background: "linear-gradient(90deg, #9f1239 0%, #f43f5e 100%)",
-                    transition: "width 0.2s ease",
-                  }} />
-                </div>
-              )}
             </div>
           );
         })}

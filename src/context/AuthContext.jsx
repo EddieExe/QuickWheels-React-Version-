@@ -22,6 +22,26 @@ export function AuthProvider({ children }) {
   const [twoFactorSecret, setTwoFactorSecret]   = useState(null);
 
   const dealerUnsubRef = useRef(null);
+  // A dealer's private details (owner contact, commission rate, ...) live in dealers/{id}/private/profile.
+  // They are merged over the public record so every screen keeps reading dealerData as before.
+  const dealerPublicRef = useRef(null);
+  const dealerPrivateRef = useRef({});
+  const dealerPrivUnsubRef = useRef(null);
+  const dealerPrivIdRef = useRef(null);
+
+  function publishDealer() {
+    if (!dealerPublicRef.current) return;
+    const d = { ...dealerPublicRef.current, ...dealerPrivateRef.current };
+    setDealerData(d);
+    setDealerStatus(d.status || "pending");
+  }
+  function stopDealerListeners() {
+    if (dealerUnsubRef.current) { dealerUnsubRef.current(); dealerUnsubRef.current = null; }
+    if (dealerPrivUnsubRef.current) { dealerPrivUnsubRef.current(); dealerPrivUnsubRef.current = null; }
+    dealerPublicRef.current = null;
+    dealerPrivateRef.current = {};
+    dealerPrivIdRef.current = null;
+  }
 
   // ── Load 2FA status for a given email ──
   async function load2FAStatus(email) {
@@ -43,10 +63,7 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     const unsubAuth = onAuthStateChanged(auth, async (currentUser) => {
-      if (dealerUnsubRef.current) {
-        dealerUnsubRef.current();
-        dealerUnsubRef.current = null;
-      }
+      stopDealerListeners();
 
       if (!currentUser) {
         setUser(null);
@@ -117,9 +134,18 @@ export function AuthProvider({ children }) {
             dealerRef,
             (snap) => {
               if (snap.exists()) {
-                const d = { id: snap.id, ...snap.data() };
-                setDealerData(d);
-                setDealerStatus(d.status || "pending");
+                dealerPublicRef.current = { id: snap.id, ...snap.data() };
+                publishDealer();
+                // start (once) the listener for the private part; a dealer who is not approved yet cannot read it
+                if (dealerPrivIdRef.current !== snap.id) {
+                  dealerPrivIdRef.current = snap.id;
+                  if (dealerPrivUnsubRef.current) dealerPrivUnsubRef.current();
+                  dealerPrivUnsubRef.current = onSnapshot(
+                    doc(db, "dealers", snap.id, "private", "profile"),
+                    (ps) => { dealerPrivateRef.current = ps.exists() ? ps.data() : {}; publishDealer(); },
+                    () => { dealerPrivateRef.current = {}; }
+                  );
+                }
               } else {
                 setIsDealer(false);
                 setDealerData(null);
@@ -153,15 +179,17 @@ export function AuthProvider({ children }) {
 
     return () => {
       unsubAuth();
-      if (dealerUnsubRef.current) dealerUnsubRef.current();
+      stopDealerListeners();
     };
   }, []);
 
   async function logout() {
-    if (dealerUnsubRef.current) {
-      dealerUnsubRef.current();
-      dealerUnsubRef.current = null;
-    }
+    // While still signed in: stop this device's browser alerts for this person (a shared device must not keep them).
+    try {
+      const { unregisterThisDevice } = await import("../utils/pushClient");
+      await unregisterThisDevice();
+    } catch { /* never block sign-out */ }
+    stopDealerListeners();
     await signOut(auth);
     setUser(null);
     setIsAdmin(false);
@@ -183,9 +211,14 @@ export function AuthProvider({ children }) {
       if (data.isDealer && data.dealerId) {
         const dealerSnap = await getDoc(doc(db, "dealers", data.dealerId));
         if (dealerSnap.exists()) {
-          const d = { id: dealerSnap.id, ...dealerSnap.data() };
-          setDealerData(d);
-          setDealerStatus(d.status || "pending");
+          let priv = {};
+          try {
+            const ps = await getDoc(doc(db, "dealers", data.dealerId, "private", "profile"));
+            if (ps.exists()) priv = ps.data();
+          } catch { /* not readable until the dealer is approved */ }
+          dealerPublicRef.current = { id: dealerSnap.id, ...dealerSnap.data() };
+          dealerPrivateRef.current = priv;
+          publishDealer();
         }
       }
     } catch (err) {

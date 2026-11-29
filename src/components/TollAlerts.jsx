@@ -1,5 +1,16 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { API_KEYS } from '../utils/apiConfig';
+import { ROUTES_BASE } from '../utils/mapsApi';
+
+// Tolls are charged in rupees on Indian highways. Show them with the currency Google reports for the route
+// (not a fixed rupee sign), so a price in another currency is never labelled as rupees.
+const formatToll = (n, code = "INR") => {
+  try {
+    return new Intl.NumberFormat("en-IN", { style: "currency", currency: code, maximumFractionDigits: 0 }).format(Number(n) || 0);
+  } catch {
+    return `${code} ${Math.round(Number(n) || 0)}`;
+  }
+};
 
 /**
  * TollAlerts — shows real toll plazas using Routes API
@@ -9,26 +20,25 @@ export default function TollAlerts({ pickup, dropoff, routeDistance }) {
   const [tolls, setTolls]         = useState([]);
   const [totalCost, setTotalCost] = useState(0);
   const [loading, setLoading]     = useState(true);
+  const [currency, setCurrency]   = useState('INR');
+  const [priceUnknown, setPriceUnknown] = useState(false);
+  const latest = useRef(0); // only the newest request may update the screen
 
   useEffect(() => {
     if (pickup && dropoff) fetchTolls();
   }, [pickup, dropoff]);
 
   async function fetchTolls() {
+    const reqId = ++latest.current;
+    const stale = () => reqId !== latest.current;
     setLoading(true);
+    setPriceUnknown(false);
     try {
       const API_KEY = API_KEYS.GOOGLE_MAPS;
 
-      // Geocode both ends
-      const [oRes, dRes] = await Promise.all([
-        fetch(`/maps-geocode/maps/api/geocode/json?address=${encodeURIComponent(pickup)}&key=${API_KEY}`).then(r => r.json()),
-        fetch(`/maps-geocode/maps/api/geocode/json?address=${encodeURIComponent(dropoff)}&key=${API_KEY}`).then(r => r.json()),
-      ]);
-      const o = oRes.results?.[0]?.geometry?.location;
-      const d = dRes.results?.[0]?.geometry?.location;
-      if (!o || !d) { setLoading(false); return; }
+      // Routes accepts plain addresses, so no separate geocoding step is needed.
 
-      const res = await fetch('/routes-api/directions/v2:computeRoutes', {
+      const res = await fetch(`${ROUTES_BASE}/directions/v2:computeRoutes`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -36,22 +46,27 @@ export default function TollAlerts({ pickup, dropoff, routeDistance }) {
           'X-Goog-FieldMask': 'routes.distanceMeters,routes.travelAdvisory',
         },
         body: JSON.stringify({
-          origin:      { location: { latLng: { latitude: o.lat, longitude: o.lng } } },
-          destination: { location: { latLng: { latitude: d.lat, longitude: d.lng } } },
+          origin:      { address: pickup },
+          destination: { address: dropoff },
           travelMode:  'DRIVE',
           extraComputations: ['TOLLS'],
         }),
       });
 
       const data      = await res.json();
+      if (stale()) return;
       const route     = data.routes?.[0];
       const tollInfo  = route?.travelAdvisory?.tollInfo;
       const distKm    = Math.round((route?.distanceMeters || 0) / 1000);
 
-      if (!tollInfo?.estimatedPrice?.length) {
+      if (tollInfo && !tollInfo.estimatedPrice?.length) {
+        // Google says the route HAS tolls but could not work out the price: do not claim "no tolls".
+        setPriceUnknown(true); setTolls([]); setTotalCost(0);
+      } else if (!tollInfo?.estimatedPrice?.length) {
         setTolls([]); setTotalCost(0);
       } else {
         const inrPrice  = tollInfo.estimatedPrice.find(p => p.currencyCode === 'INR') || tollInfo.estimatedPrice[0];
+        const code      = inrPrice?.currencyCode || 'INR';
         const total     = Math.round(parseFloat(inrPrice?.units || 0));
         const count     = Math.max(1, Math.floor(distKm / 60));
         const per       = Math.round(total / count);
@@ -60,24 +75,32 @@ export default function TollAlerts({ pickup, dropoff, routeDistance }) {
         const built = names.map((name, i) => ({
           id:           i + 1,
           name,
-          cost:         `₹${per}`,
+          cost:         `~${formatToll(per, code)}`,
           distance:     `${Math.round(((i + 1) / (count + 1)) * distKm)} km from start`,
           estimatedWait:'2–5 min',
           fastagLane:   true,
         }));
 
+        setCurrency(code);
         setTolls(built);
         setTotalCost(total);
       }
     } catch (err) {
+      if (stale()) return;
       console.error('[TollAlerts]', err);
     }
-    setLoading(false);
+    if (!stale()) setLoading(false);
   }
 
   if (loading) return (
     <div style={{ padding: '12px', textAlign: 'center', color: 'rgba(255,255,255,0.4)', fontSize: '12px' }}>
       ⏳ Checking toll information...
+    </div>
+  );
+
+  if (priceUnknown) return (
+    <div style={{ padding: '16px', textAlign: 'center', color: '#f59e0b', fontSize: '13px', fontWeight: '600' }}>
+      🚧 This route has tolls, but the price could not be estimated. Keep some cash or FASTag balance ready.
     </div>
   );
 
@@ -99,7 +122,7 @@ export default function TollAlerts({ pickup, dropoff, routeDistance }) {
         <span style={{ color: 'rgba(255,255,255,0.6)', fontSize: '12px', fontWeight: '600' }}>
           🚧 {tolls.length} Toll Plaza{tolls.length > 1 ? 's' : ''}
         </span>
-        <span style={{ color: '#f59e0b', fontSize: '16px', fontWeight: '800' }}>₹{totalCost}</span>
+        <span style={{ color: '#f59e0b', fontSize: '16px', fontWeight: '800' }}>{formatToll(totalCost, currency)}</span>
       </div>
 
       {/* List */}

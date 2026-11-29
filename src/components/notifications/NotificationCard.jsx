@@ -18,7 +18,7 @@ const PRIORITY_BADGE = {
   high:     { label: '❗ High',     bg: 'rgba(249,115,22,0.10)', border: 'rgba(249,115,22,0.22)', color: '#f97316' },
 };
 
-export default function NotificationCard({ notification, onMarkRead, onDelete }) {
+export default function NotificationCard({ notification, onMarkRead, onDelete, onOpen }) {
   const {
     id,
     title,
@@ -36,6 +36,7 @@ export default function NotificationCard({ notification, onMarkRead, onDelete })
 
   function handleClick() {
     if (!read) onMarkRead?.(id);
+    onOpen?.(notification); // opens the page this notification is about
   }
 
   function handleDelete(e) {
@@ -67,7 +68,7 @@ export default function NotificationCard({ notification, onMarkRead, onDelete })
         borderLeft: `3px solid ${read ? 'rgba(255,255,255,0.06)' : color}`,
         borderRadius: '10px',
         marginBottom: '6px',
-        cursor: read ? 'default' : 'pointer',
+        cursor: read && !onOpen ? 'default' : 'pointer',
         transition: 'background 0.15s, border-color 0.15s',
         position: 'relative',
         outline: 'none',

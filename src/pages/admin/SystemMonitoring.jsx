@@ -37,6 +37,13 @@ export default function SystemMonitoring() {
   const [levelFilter, setLevelFilter] = useState("all");
   const [notification, setNotification] = useState(null);
   const [resurrecting, setResurrecting] = useState(null);
+  // The server scheduler writes an "I ran" record (system_status/scheduler) after every 15-minute sweep.
+  const [schedulerBeat, setSchedulerBeat] = useState(null);
+  const [, setMinuteTick] = useState(0); // so "3m ago" keeps counting between sweeps
+  useEffect(() => {
+    const id = setInterval(() => setMinuteTick((n) => n + 1), 60000);
+    return () => clearInterval(id);
+  }, []);
 
   // ── ALL FOUR FIRESTORE STREAMS ARE LIVE (onSnapshot) ──────────────────
   useEffect(() => {
@@ -84,11 +91,18 @@ export default function SystemMonitoring() {
       }
     );
 
+    const unsubBeat = onSnapshot(
+      doc(db, "system_status", "scheduler"),
+      (snap) => setSchedulerBeat(snap.exists() ? snap.data() : null),
+      (error) => console.error("Error reading the scheduler heartbeat:", error)
+    );
+
     return () => {
       unsubSystem();
       unsubEmail();
       unsubFailed();
       unsubDlq();
+      unsubBeat();
     };
   }, []);
 
@@ -167,10 +181,14 @@ export default function SystemMonitoring() {
     return `${Math.floor(hr / 24)}d ago`;
   };
 
+  // The last sweep of the SERVER scheduler (not the old browser scheduler): its own "I ran" record.
   const lastSweep = useMemo(
-    () => systemLogs.find((l) => l.message?.startsWith("Global automation sweep completed")),
-    [systemLogs]
+    () => (schedulerBeat && schedulerBeat.lastRunAt ? { timestamp: schedulerBeat.lastRunAt, details: { total: schedulerBeat.bookingsChecked, failures: schedulerBeat.failures } } : null),
+    [schedulerBeat]
   );
+  // The scheduler should run every 15 minutes: more than 45 minutes without a run means something is wrong.
+  const sweepMinutesAgo = lastSweep && typeof lastSweep.timestamp?.toDate === "function" ? (Date.now() - lastSweep.timestamp.toDate().getTime()) / 60000 : null;
+  const sweepLate = sweepMinutesAgo !== null && sweepMinutesAgo > 45;
 
   const errorCount = useMemo(
     () => systemLogs.filter((l) => l.level === "error").length,
@@ -284,11 +302,11 @@ export default function SystemMonitoring() {
     },
     {
       id: "cron",
-      label: "CRON AUTOMATION",
-      value: lastSweep ? timeAgo(lastSweep.timestamp) : "Stale / Inactive",
-      sub: lastSweep?.details?.total !== undefined ? `${lastSweep.details.total} nodes audited` : "Waiting telemetry run",
-      color: T.purple,
-      border: `rgba(168,85,247,${lastSweep ? 0.2 : 0.1})`,
+      label: "SERVER SCHEDULER",
+      value: lastSweep ? `${timeAgo(lastSweep.timestamp)}${sweepLate ? " (late)" : ""}` : "No run yet",
+      sub: lastSweep?.details?.total !== undefined ? `${lastSweep.details.total} booking${lastSweep.details.total === 1 ? "" : "s"} checked` : "Waiting for the server's first run",
+      color: sweepLate ? T.orange : T.purple,
+      border: `rgba(${sweepLate ? "245,158,11" : "168,85,247"},${lastSweep ? 0.2 : 0.1})`,
       isText: true,
       icon: (
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={lastSweep ? T.purple : "rgba(255,255,255,0.25)"} strokeWidth="2">
@@ -759,7 +777,7 @@ export default function SystemMonitoring() {
                 style={{
                   fontSize: metric.isText ? "20px" : "28px",
                   fontWeight: "800",
-                  color: metric.value !== 0 && metric.value !== "Stale / Inactive" ? metric.color : "rgba(255,255,255,0.5)",
+                  color: metric.value !== 0 && metric.value !== "No run yet" ? metric.color : "rgba(255,255,255,0.5)",
                   letterSpacing: "-0.5px",
                 }}
               >
@@ -774,7 +792,7 @@ export default function SystemMonitoring() {
       </div>
 
       {/* STALE SWEEP INFOBAR */}
-      {!lastSweep && (
+      {(!lastSweep || sweepLate) && (
         <div
           className="stale-sweep-bar"
           style={{
@@ -785,7 +803,9 @@ export default function SystemMonitoring() {
         >
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={T.orange} strokeWidth="2.5"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
           <p style={{ margin: 0, color: "rgba(245,158,11,0.85)", fontSize: "12.5px", fontWeight: "600" }}>
-            No platform automation sweeps recorded. Initialize an execution inside Status Automation dashboards or standby for standard incoming workflow updates.
+            {lastSweep
+              ? `The server scheduler last ran ${timeAgo(lastSweep.timestamp)}. It should run every 15 minutes, so please check the Cloud Functions logs for "statusScheduler".`
+              : "The server scheduler has not reported a run yet. It runs every 15 minutes once the functions are deployed, so this should clear within a quarter of an hour."}
           </p>
         </div>
       )}

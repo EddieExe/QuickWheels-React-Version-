@@ -1,9 +1,11 @@
 // src/components/dealer/inspection/PickupInspection.jsx
 import { useState, useEffect } from "react";
-import { doc, updateDoc, setDoc, getDoc } from "firebase/firestore";
+import { doc, setDoc } from "firebase/firestore";
 import { db } from "../../../firebase";
 import PhotoUpload from "./PhotoUpload";
 import { uploadInspectionPhotos, getCurrentLocation, formatInspectionData } from "../../../utils/inspectionUtils";
+import { transitionBookingStatus } from "../../../utils/bookingStatus";
+import { BOOKING_STATUS } from "../../../utils/statusTransitions";
 
 const T = {
   cyan: "#9333ea",
@@ -149,14 +151,23 @@ export default function PickupInspection({ booking, onComplete, onCancel }) {
       const inspectionRef = doc(db, "bookings", booking.id, "inspections", "pickup");
       await setDoc(inspectionRef, inspectionData);
 
-      // Update booking status
-      await updateDoc(doc(db, "bookings", booking.id), {
-        pickupInspected: true,
-        pickupInspectionDate: new Date().toISOString(),
-        pickupOdometer: inspectionData.odometer,
-        pickupFuel: inspectionData.fuelLevel,
-        status: "active", // Change status to active after pickup inspection
+      // Advance the booking: picked_up → pickup_inspected. This used to write
+      // the literal status "active" straight after the photos were saved — i.e.
+      // the trip was treated as started before identity, signatures or payment
+      // had happened. "Ongoing" is now only reachable via "payment received"
+      // (PickupPaymentModal), and this goes through the validated transition
+      // function instead of a raw updateDoc.
+      const res = await transitionBookingStatus(booking.id, BOOKING_STATUS.PICKUP_INSPECTED, {
+        confirmedBy: "dealer",
+        reason: "Pickup inspection completed",
+        additionalData: {
+          pickupInspected: true,
+          pickupInspectionDate: new Date().toISOString(),
+          pickupOdometer: inspectionData.odometer,
+          pickupFuel: inspectionData.fuelLevel,
+        },
       });
+      if (!res.success) throw new Error(res.error || "Could not advance booking status");
 
       onComplete(inspectionData);
     } catch (error) {

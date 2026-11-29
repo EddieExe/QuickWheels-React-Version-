@@ -1,6 +1,7 @@
 // src/components/dealer/analytics/PerformanceMetrics.jsx
 import { useState, useEffect } from "react";
 import { calculateOnTimePerformance, calculateDamageRate, calculateAverageTripDuration } from "../../../utils/analyticsUtils";
+import useMoney from "../../../hooks/useMoney";
 
 const T = {
   cyan: "#4ce3f7",
@@ -64,6 +65,7 @@ function FillBar({ pct, colorFrom, colorTo }) {
 }
 
 export default function PerformanceMetrics({ bookings }) {
+  const { money } = useMoney();
   const [onTimeData, setOnTimeData] = useState(null);
   const [damageData, setDamageData] = useState(null);
   const [tripData, setTripData] = useState(null);
@@ -195,8 +197,17 @@ export default function PerformanceMetrics({ bookings }) {
           .perf-grid { grid-template-columns: 1fr !important; gap: 12px !important; }
           .perf-card { padding: 16px 18px !important; }
         }
-        @media (max-width: 420px) {
+        @media (max-width: 480px) {
           .perf-root { padding: 14px !important; border-radius: 16px !important; }
+          .perf-card {
+            padding: 14px !important;
+          }
+          .perf-perct {
+            font-size: 20px !important;
+          }
+          .csat-root p {
+            font-size: 12px !important;
+          }
         }
       `}</style>
 
@@ -247,7 +258,7 @@ export default function PerformanceMetrics({ bookings }) {
                 On-Time
               </span>
             </div>
-            <span style={{ 
+            <span className="perf-perct" style={{ 
               fontSize: "26px", 
               fontWeight: "800", 
               color: onTimeColor,
@@ -307,7 +318,7 @@ export default function PerformanceMetrics({ bookings }) {
                 Damage Rate
               </span>
             </div>
-            <span style={{ 
+            <span className="perf-perct" style={{ 
               fontSize: "26px", 
               fontWeight: "800", 
               color: damageColor,
@@ -323,7 +334,7 @@ export default function PerformanceMetrics({ bookings }) {
           
           <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", color: "rgba(255,255,255,0.35)", marginBottom: "12px" }}>
             <span>Cases: {damageData.damageCases}</span>
-            <span>Total: ${damageData.totalDamageCost.toLocaleString()}</span>
+            <span>Total: {money(damageData.totalDamageCost)}</span>
           </div>
           
           {damageData.damageTypes.length > 0 && (
@@ -361,7 +372,7 @@ export default function PerformanceMetrics({ bookings }) {
                 Trip Duration
               </span>
             </div>
-            <span style={{ 
+            <span className="perf-perct" style={{ 
               fontSize: "26px", 
               fontWeight: "800", 
               color: T.cyan,

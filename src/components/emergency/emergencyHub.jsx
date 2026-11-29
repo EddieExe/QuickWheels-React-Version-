@@ -5,13 +5,14 @@ import {
   getUserEmergencyContact,
   getCurrentLocation,
   formatLocationMessage,
+  formatSmsMessage,
   sendEmergencySMS,
   sendEmergencyEmail,
   logEmergencyEvent,
   getNearbyHospitals,
 } from '../../utils/emergencyHubService';
 import SOSButton from './SOSButton';
-import EmergencyContactCard from './EmergencyContactCard';
+import EmergencyContactCard from './emergencyContactCard';
 
 /* ─────────────────────────────────────────────────────────────
    Shared style tokens (all inline — no className dependencies)
@@ -225,11 +226,7 @@ function SafetyChecklist({ booking, emergencyContact, userLocation }) {
    HOSPITAL CARD
    ───────────────────────────────────────────────────────────── */
 
-function HospitalCard({ hospital, userLocation }) {
-  const directionsUrl = userLocation
-    ? `https://www.google.com/maps/dir/?api=1&origin=${userLocation.lat},${userLocation.lng}&destination=${hospital.lat},${hospital.lng}&destination_place_id=${hospital.id}&travelmode=driving`
-    : `https://www.google.com/maps/dir/?api=1&destination=${hospital.lat},${hospital.lng}&destination_place_id=${hospital.id}&travelmode=driving`;
-
+function HospitalCard({ hospital, onRouteSelect }) {
   return (
     <div style={{
       borderRadius: 15, overflow: 'hidden',
@@ -330,23 +327,22 @@ function HospitalCard({ hospital, userLocation }) {
 
         {/* CTA buttons */}
         <div style={{ display: 'flex', gap: 7 }}>
-          <a
-            href={directionsUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            title={userLocation ? 'Navigate from your current location' : 'Open in Google Maps'}
+          <button
+            type="button"
+            onClick={() => onRouteSelect?.(hospital)}
+            title="Show this route on the dashboard map"
             style={{
               flex: 1, padding: '8px 0', borderRadius: 9, textAlign: 'center',
               background: 'linear-gradient(135deg, #4f46e5, #7c3aed)',
               color: '#fff', fontSize: 12, fontWeight: 800,
-              textDecoration: 'none', fontFamily: T.fontFamily,
+              border: 'none', fontFamily: T.fontFamily, cursor: 'pointer',
               transition: 'opacity 0.15s',
             }}
             onMouseEnter={e => e.currentTarget.style.opacity = '0.85'}
             onMouseLeave={e => e.currentTarget.style.opacity = '1'}
           >
             🧭 Route
-          </a>
+          </button>
           <a
             href={`tel:${hospital.phone}`}
             style={{
@@ -402,7 +398,7 @@ function Spinner({ color = T.red, size = 24 }) {
    MAIN COMPONENT
    ───────────────────────────────────────────────────────────── */
 
-export default function EmergencyHub({ booking, onOpenContactModal }) {
+export default function EmergencyHub({ booking, onOpenContactModal, onRouteSelect }) {
   const { user } = useAuth();
   const [emergencyContact, setEmergencyContact] = useState(null);
   const [userLocation,     setUserLocation]     = useState(null);
@@ -420,6 +416,11 @@ export default function EmergencyHub({ booking, onOpenContactModal }) {
       loadedRef.current = true;
       loadEmergencyData();
     }
+    // loadEmergencyData is intentionally omitted: it's redefined every
+    // render (not memoized), and loadedRef already guarantees this only
+    // ever runs once per mount — adding it here would re-fire the effect
+    // on every render instead.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   async function loadEmergencyData() {
@@ -447,7 +448,7 @@ export default function EmergencyHub({ booking, onOpenContactModal }) {
           const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY;
           if (apiKey && booking?.dropoff) {
             const geo = await fetch(
-              `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(booking.dropoff)}&key=${apiKey}`
+              `/maps-geocode/maps/api/geocode/json?address=${encodeURIComponent(booking.dropoff)}&key=${apiKey}`
             ).then(r => r.json());
             const loc = geo.results?.[0]?.geometry?.location;
             if (loc) { lat = loc.lat; lng = loc.lng; }
@@ -493,10 +494,11 @@ export default function EmergencyHub({ booking, onOpenContactModal }) {
 
     const results = { sms: false, email: false, log: false };
     const message = formatLocationMessage(location, booking);
+    const smsMessage = formatSmsMessage(location, booking);
 
     try {
       if (emergencyContact?.phone) {
-        const r = await sendEmergencySMS(emergencyContact.phone, message);
+        const r = await sendEmergencySMS(emergencyContact.phone, smsMessage);
         results.sms = r.success;
       }
     } catch (e) { console.warn('SMS failed:', e.message); }
@@ -698,7 +700,7 @@ export default function EmergencyHub({ booking, onOpenContactModal }) {
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {nearbyHospitals.map(hospital => (
-              <HospitalCard key={hospital.id} hospital={hospital} userLocation={userLocation} />
+              <HospitalCard key={hospital.id} hospital={hospital} onRouteSelect={onRouteSelect} />
             ))}
           </div>
         </div>

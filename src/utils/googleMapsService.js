@@ -10,7 +10,22 @@
  * - geocodeAddress: extracted from RouteMap + LiveNavigation (was duplicated) — lives here now.
  * - extractTollsFromRoute: no longer searches html_instructions for "toll" string.
  *   Uses route.legs[0].steps with toll road detection via waypoint_order + warnings.
- * - getFuelPrices: added "as of" date note; callers should show this to users.
+ * - Station-level fuel prices are intentionally omitted: Google Places does not provide them.
+ *
+ * ICON KEYS (no emoji):
+ * This file is plain data/logic, not JSX, so it can't render <svg> directly.
+ * Every field that used to hold an emoji now holds a semantic string key instead.
+ * Whichever component renders this data (RouteMap, LiveNavigation,
+ * FuelStationsList, ServiceCentersList, etc.) should keep a small ICONS map of
+ * key -> SVG, feather-style, matching the rest of the app. Keys used here:
+ *
+ *   traffic.icon      'low' | 'moderate' | 'high' | 'severe'
+ *   step.icon          'left' | 'right' | 'slight-left' | 'slight-right' |
+ *                       'straight' | 'merge' | 'roundabout-left' |
+ *                       'roundabout-right' | 'uturn-left' | 'uturn-right' |
+ *                       'ferry' | 'ferry-train' | 'arrive'
+ *   amenities[].key    'restaurant' | 'cafe' | 'car-wash' | 'convenience' | 'store'
+ *   place.hoursIcon     'open' | 'closed' | null
  */
 
 // ── Geocode an address string → { lat, lng, name } ───────────
@@ -83,10 +98,10 @@ function parseDirectionsResult(result) {
   const trafficSec = leg.duration_in_traffic?.value ?? normalSec;
   const delayPct = normalSec > 0 ? Math.round(((trafficSec - normalSec) / normalSec) * 100) : 0;
 
-  let traffic = { label: 'Light Traffic',     color: '#22c55e', delay: 0,        icon: '🟢' };
-  if (delayPct > 50)      traffic = { label: 'Very Heavy Traffic', color: '#ef4444', delay: delayPct, icon: '🔴' };
-  else if (delayPct > 25) traffic = { label: 'Heavy Traffic',      color: '#f97316', delay: delayPct, icon: '🟠' };
-  else if (delayPct > 10) traffic = { label: 'Moderate Traffic',   color: '#f59e0b', delay: delayPct, icon: '🟡' };
+  let traffic = { label: 'Light Traffic',     color: '#22c55e', delay: 0,        icon: 'low' };
+  if (delayPct > 50)      traffic = { label: 'Very Heavy Traffic', color: '#ef4444', delay: delayPct, icon: 'severe' };
+  else if (delayPct > 25) traffic = { label: 'Heavy Traffic',      color: '#f97316', delay: delayPct, icon: 'high' };
+  else if (delayPct > 10) traffic = { label: 'Moderate Traffic',   color: '#f59e0b', delay: delayPct, icon: 'moderate' };
 
   const steps = leg.steps.map((step, i) => ({
     instruction: stripHtml(step.html_instructions),
@@ -179,48 +194,25 @@ function parsePlacesResults(results, type) {
     isReal: true,
     ...(type === 'gas_station' ? {
       fuelTypes: ['Petrol', 'Diesel'],
-      prices: getFuelPrices(),
       amenities: extractAmenities(place.types ?? []),
     } : {}),
     ...(type === 'car_repair' ? {
       services: ['General Service', 'Repairs', 'Diagnostics'],
-      hours: place.opening_hours?.isOpen?.() ? '🟢 Open Now' : 'Check hours',
+      hours: place.opening_hours?.isOpen?.() ? 'Open Now' : 'Check hours',
+      hoursIcon: place.opening_hours?.isOpen?.() ? 'open' : null,
     } : {}),
   }));
 }
 
 function extractAmenities(types) {
   const map = {
-    restaurant: '🍽️ Restaurant',
-    cafe: '☕ Cafe',
-    car_wash: '🚿 Car Wash',
-    convenience_store: '🏪 Convenience',
-    store: '🏪 Store',
+    restaurant: 'Restaurant',
+    cafe: 'Cafe',
+    car_wash: 'Car Wash',
+    convenience_store: 'Convenience',
+    store: 'Store',
   };
   return types.filter(t => map[t]).map(t => map[t]).slice(0, 3);
-}
-
-// ── Fuel Prices ───────────────────────────────────────────────
-// NOTE: Hardcoded as of last known rates — show "approx." to users.
-// TODO: integrate a live fuel price API (e.g. Fuelpriceindia or PetrolPriceAPI).
-const FUEL_PRICE_DATE = 'Jun 2025';
-
-export function getFuelPrices(city = 'Mumbai') {
-  const prices = {
-    Mumbai:    { petrol: '₹104.5/L', diesel: '₹89.7/L' },
-    Pune:      { petrol: '₹105.1/L', diesel: '₹90.2/L' },
-    Delhi:     { petrol: '₹96.7/L',  diesel: '₹89.6/L' },
-    Bangalore: { petrol: '₹101.9/L', diesel: '₹87.9/L' },
-    Chennai:   { petrol: '₹102.6/L', diesel: '₹94.3/L' },
-    Hyderabad: { petrol: '₹109.6/L', diesel: '₹97.2/L' },
-    Kolkata:   { petrol: '₹106.0/L', diesel: '₹92.8/L' },
-    Nashik:    { petrol: '₹104.8/L', diesel: '₹90.1/L' },
-  };
-  return {
-    ...(prices[city] ?? prices.Mumbai),
-    asOf: FUEL_PRICE_DATE,
-    approximate: true,
-  };
 }
 
 // ── Helper functions ──────────────────────────────────────────
@@ -233,14 +225,14 @@ function stripHtml(html) {
 
 function getStepIcon(maneuver) {
   const icons = {
-    'turn-left': '⬅️', 'turn-sharp-left': '⬅️', 'turn-slight-left': '↖️',
-    'turn-right': '➡️', 'turn-sharp-right': '➡️', 'turn-slight-right': '↗️',
-    'straight': '⬆️', 'keep-left': '↖️', 'keep-right': '↗️',
-    'merge': '↗️', 'roundabout-left': '↩️', 'roundabout-right': '↪️',
-    'uturn-left': '↩️', 'uturn-right': '↪️',
-    'ferry': '⛴️', 'ferry-train': '🚂',
+    'turn-left': 'left', 'turn-sharp-left': 'left', 'turn-slight-left': 'slight-left',
+    'turn-right': 'right', 'turn-sharp-right': 'right', 'turn-slight-right': 'slight-right',
+    'straight': 'straight', 'keep-left': 'slight-left', 'keep-right': 'slight-right',
+    'merge': 'merge', 'roundabout-left': 'roundabout-left', 'roundabout-right': 'roundabout-right',
+    'uturn-left': 'uturn-left', 'uturn-right': 'uturn-right',
+    'ferry': 'ferry', 'ferry-train': 'ferry-train',
   };
-  return icons[maneuver] || '➡️';
+  return icons[maneuver] || 'straight';
 }
 
 export function formatDuration(seconds) {
@@ -257,12 +249,12 @@ export function getMockDirections() {
     distance: { km: 148, miles: 92, meters: 148000, text: '148 km' },
     duration: { normal: '3h 15m', traffic: '3h 45m', normalSeconds: 11700, trafficSeconds: 13500 },
     eta: { arrivalTime: '2:30 PM', display: '3h 45m' },
-    traffic: { label: 'Moderate Traffic', color: '#f59e0b', delay: 15, icon: '🟡' },
+    traffic: { label: 'Moderate Traffic', color: '#f59e0b', delay: 15, icon: 'moderate' },
     steps: [
-      { instruction: 'Head north on NH-48', distance: '45 km', duration: '1h', icon: '⬆️', index: 1 },
-      { instruction: 'Continue on Mumbai–Pune Expressway', distance: '85 km', duration: '1h 45m', icon: '⬆️', index: 2 },
-      { instruction: 'Take exit toward Pune City', distance: '15 km', duration: '25m', icon: '↗️', index: 3 },
-      { instruction: 'Arrive at destination', distance: '3 km', duration: '5m', icon: '🏁', index: 4 },
+      { instruction: 'Head north on NH-48', distance: '45 km', duration: '1h', icon: 'straight', index: 1 },
+      { instruction: 'Continue on Mumbai–Pune Expressway', distance: '85 km', duration: '1h 45m', icon: 'straight', index: 2 },
+      { instruction: 'Take exit toward Pune City', distance: '15 km', duration: '25m', icon: 'slight-right', index: 3 },
+      { instruction: 'Arrive at destination', distance: '3 km', duration: '5m', icon: 'arrive', index: 4 },
     ],
     startAddress: 'Mumbai, Maharashtra',
     endAddress: 'Pune, Maharashtra',
@@ -276,9 +268,9 @@ export function getMockDirections() {
 export function getMockPlaces(type) {
   if (type === 'gas_station') {
     return [
-      { id: 1, name: 'HP Petrol Pump', address: 'NH-48, Lonavala', rating: 4.2, open: true, fuelTypes: ['Petrol', 'Diesel'], prices: { petrol: '₹104.5/L', diesel: '₹89.7/L', asOf: FUEL_PRICE_DATE, approximate: true }, amenities: ['Restroom', 'Air'], isReal: false },
-      { id: 2, name: 'Indian Oil Expressway', address: 'Expressway Service Road', rating: 4.0, open: true, fuelTypes: ['Petrol', 'Diesel', 'CNG'], prices: { petrol: '₹103.8/L', diesel: '₹88.9/L', asOf: FUEL_PRICE_DATE, approximate: true }, amenities: ['Restroom', 'Restaurant'], isReal: false },
-      { id: 3, name: 'Shell Select', address: 'Near Khopoli Exit', rating: 4.7, open: true, fuelTypes: ['Petrol', 'Diesel', 'Premium'], prices: { petrol: '₹108.5/L', diesel: '₹93.0/L', asOf: FUEL_PRICE_DATE, approximate: true }, amenities: ['☕ Cafe', '🚿 Car Wash'], isReal: false },
+      { id: 1, name: 'HP Petrol Pump', address: 'NH-48, Lonavala', rating: 4.2, open: true, fuelTypes: ['Petrol', 'Diesel'], amenities: ['Restroom', 'Air'], isReal: false },
+      { id: 2, name: 'Indian Oil Expressway', address: 'Expressway Service Road', rating: 4.0, open: true, fuelTypes: ['Petrol', 'Diesel', 'CNG'], amenities: ['Restroom', 'Restaurant'], isReal: false },
+      { id: 3, name: 'Shell Select', address: 'Near Khopoli Exit', rating: 4.7, open: true, fuelTypes: ['Petrol', 'Diesel', 'Premium'], amenities: ['Cafe', 'Car Wash'], isReal: false },
     ];
   }
   if (type === 'car_repair') {

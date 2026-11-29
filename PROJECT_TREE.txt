@@ -1,0 +1,567 @@
+quickwheels/
+|-- .agents
+|   `-- skills
+|       |-- firebase-ai-logic-basics
+|       |   |-- references
+|       |   |   |-- flutter_setup.md
+|       |   |   |-- ios_setup.md
+|       |   |   |-- usage_patterns_android.md
+|       |   |   `-- usage_patterns_web.md
+|       |   `-- SKILL.md
+|       |-- firebase-app-hosting-basics
+|       |   |-- references
+|       |   |   |-- cli_commands.md
+|       |   |   |-- configuration.md
+|       |   |   `-- emulation.md
+|       |   `-- SKILL.md
+|       |-- firebase-auth-basics
+|       |   |-- references
+|       |   |   |-- client_sdk_android.md
+|       |   |   |-- client_sdk_web.md
+|       |   |   |-- flutter_setup.md
+|       |   |   |-- ios_setup.md
+|       |   |   `-- security_rules.md
+|       |   `-- SKILL.md
+|       |-- firebase-basics
+|       |   |-- references
+|       |   |   |-- android_setup.md
+|       |   |   |-- firebase-cli-guide.md
+|       |   |   |-- firebase-service-init.md
+|       |   |   |-- flutter_setup.md
+|       |   |   |-- ios_setup.md
+|       |   |   |-- local-env-setup.md
+|       |   |   |-- refresh
+|       |   |   |   |-- android_studio.md
+|       |   |   |   |-- antigravity.md
+|       |   |   |   |-- claude.md
+|       |   |   |   |-- gemini-cli.md
+|       |   |   |   `-- other-agents.md
+|       |   |   |-- setup
+|       |   |   |   |-- android_studio.md
+|       |   |   |   |-- antigravity.md
+|       |   |   |   |-- claude_code.md
+|       |   |   |   |-- cursor.md
+|       |   |   |   |-- gemini_cli.md
+|       |   |   |   |-- github_copilot.md
+|       |   |   |   `-- other_agents.md
+|       |   |   `-- web_setup.md
+|       |   `-- SKILL.md
+|       |-- firebase-crashlytics
+|       |   |-- references
+|       |   |   |-- android_setup.md
+|       |   |   `-- ios_setup.md
+|       |   `-- SKILL.md
+|       |-- firebase-data-connect
+|       |   |-- examples.md
+|       |   |-- reference
+|       |   |   |-- advanced.md
+|       |   |   |-- config.md
+|       |   |   |-- native_sql.md
+|       |   |   |-- operations.md
+|       |   |   |-- realtime.md
+|       |   |   |-- schema.md
+|       |   |   |-- sdk_admin_node.md
+|       |   |   |-- sdk_android.md
+|       |   |   |-- sdk_flutter.md
+|       |   |   |-- sdk_ios.md
+|       |   |   |-- sdk_web.md
+|       |   |   `-- security.md
+|       |   |-- SKILL.md
+|       |   `-- templates.md
+|       |-- firebase-firestore
+|       |   |-- references
+|       |   |   |-- enterprise
+|       |   |   |   |-- android_sdk_usage.md
+|       |   |   |   |-- data_model.md
+|       |   |   |   |-- flutter_setup.md
+|       |   |   |   |-- indexes.md
+|       |   |   |   |-- ios_setup.md
+|       |   |   |   |-- provisioning.md
+|       |   |   |   |-- python_sdk_usage.md
+|       |   |   |   |-- security_rules.md
+|       |   |   |   `-- web_sdk_usage.md
+|       |   |   `-- standard
+|       |   |       |-- android_sdk_usage.md
+|       |   |       |-- flutter_setup.md
+|       |   |       |-- indexes.md
+|       |   |       |-- ios_setup.md
+|       |   |       |-- provisioning.md
+|       |   |       |-- security_rules.md
+|       |   |       `-- web_sdk_usage.md
+|       |   `-- SKILL.md
+|       |-- firebase-hosting-basics
+|       |   |-- references
+|       |   |   |-- configuration.md
+|       |   |   `-- deploying.md
+|       |   `-- SKILL.md
+|       |-- firebase-remote-config-basics
+|       |   |-- references
+|       |   |   |-- android_setup.md
+|       |   |   `-- ios_setup.md
+|       |   `-- SKILL.md
+|       |-- firebase-security-rules-auditor
+|       |   `-- SKILL.md
+|       `-- xcode-project-setup
+|           |-- scripts
+|           |   `-- xcode_spm_setup
+|           |       |-- .gitignore
+|           |       |-- Package.resolved
+|           |       |-- Package.swift
+|           |       `-- Sources
+|           |           `-- main.swift
+|           `-- SKILL.md
+|-- .env
+|-- .firebaserc
+|-- .gitignore
+|-- cors.json
+|-- eslint.config.js
+|-- firebase.json
+|-- firestore.indexes.json
+|-- functions
+|   |-- .eslintrc.js
+|   |-- .gcloudignore
+|   |-- .gitignore
+|   |-- adminPushEvents.js
+|   |-- cancelNotice.js
+|   |-- commissionActions.js
+|   |-- commissionSettlement.js
+|   |-- dealer_documents_privacy_test.js
+|   |-- dealer_privacy_test.js
+|   |-- dealer_razorpay_test.js
+|   |-- dealer_verification_notices_test.js
+|   |-- dealerPrivacy.js
+|   |-- dealerRazorpay.js
+|   |-- dealerVerification.js
+|   |-- emailCore.js
+|   |-- index.js
+|   |-- notificationLinks.js
+|   |-- package.json
+|   |-- package-lock.json
+|   |-- paymentConfig.js
+|   |-- paymentLedger.js
+|   |-- pushNotifications.js
+|   |-- scripts
+|   |   `-- reprocess-emails.js
+|   `-- stub_test.js
+|-- index.html
+|-- openWeatherApiTest.js
+|-- output.txt
+|-- package.json
+|-- package-lock.json
+|-- PROJECT_TREE.txt
+|-- public
+|   |-- favicon.svg
+|   |-- firebase-messaging-sw.js
+|   |-- icons
+|   |   |-- apple-touch-icon.png
+|   |   |-- badge-72.png
+|   |   |-- icon-192.png
+|   |   `-- icon-512.png
+|   |-- icons.svg
+|   |-- Images
+|   |   |-- 5559852.jpg
+|   |   |-- about.jpg
+|   |   |-- appstore.png
+|   |   |-- Book Your Ride Now!.gif
+|   |   |-- business-woman-using-smartphone-car.jpg
+|   |   |-- Car-Hero_1920x800.webp
+|   |   |-- child-safety-seat-back-car.jpg
+|   |   |-- Convertible
+|   |   |   |-- audi-A5-cabriolet.png
+|   |   |   |-- bmw-4.png
+|   |   |   |-- BMW-Z4_Roadster.png
+|   |   |   |-- camaro.png
+|   |   |   |-- e-class.png
+|   |   |   |-- jaguar.png
+|   |   |   `-- mustang.png
+|   |   |-- Customers
+|   |   |   |-- Amanda Thompson.jpg
+|   |   |   |-- Daniel Garcia.jpg
+|   |   |   |-- David Martinez.jpg
+|   |   |   |-- Emily Davis.jpg
+|   |   |   |-- James Anderson.jpg
+|   |   |   |-- Jessica Lee.jpg
+|   |   |   |-- Lisa Nguyen.jpg
+|   |   |   |-- Michael Brown.png
+|   |   |   |-- Robert Wilson.jpg
+|   |   |   `-- Sarah Johnson.jpg
+|   |   |-- elegant-couple-car-salon.jpg
+|   |   |-- fb.png
+|   |   |-- fuel.png
+|   |   |-- Google-Review-Logo.png
+|   |   |-- instagram.png
+|   |   |-- insurance-agent-working-site-car-accident-claim-process-people-car-insurance-claim.jpg
+|   |   |-- linkedin.png
+|   |   |-- Locations
+|   |   |   |-- .jpg
+|   |   |   |-- Amsterdam, Netherlands.jpg
+|   |   |   |-- Bangkok, Thailand.jpg
+|   |   |   |-- Barcelona, Spain.jpg
+|   |   |   |-- Berlin, Germany.jpg
+|   |   |   |-- Boston, MA, USA.jpg
+|   |   |   |-- Buenos Aires, Argentina.jpg
+|   |   |   |-- Chicago, IL, USA.jpg
+|   |   |   |-- Dubai, UAE.jpg
+|   |   |   |-- Hong Kong, China.jpg
+|   |   |   |-- Istanbul, Turkey.jpg
+|   |   |   |-- Las Vegas, NV, USA.jpg
+|   |   |   |-- London, UK.jpg
+|   |   |   |-- Los Angeles, CA, USA.jpg
+|   |   |   |-- Madrid, Spain.jpg
+|   |   |   |-- Mexico City, Mexico.jpg
+|   |   |   |-- Miami, FL, USA.jpg
+|   |   |   |-- New York, NY, USA.jpg
+|   |   |   |-- Paris, France.jpg
+|   |   |   |-- Rome, Italy.jpg
+|   |   |   |-- San Francisco, CA, USA.jpg
+|   |   |   |-- Sao Paulo, Brazil.jpg
+|   |   |   |-- Seattle, WA, USA.jpg
+|   |   |   |-- Singapore, Singapore.jpg
+|   |   |   |-- Sydney, Australia.jpg
+|   |   |   |-- Tokyo, Japan.jpg
+|   |   |   |-- Toronto, Canada.jpg
+|   |   |   |-- Venice, Italy.jpg
+|   |   |   |-- Vienna, Austria.jpg
+|   |   |   |-- Washington, D.C., USA.jpg
+|   |   |   `-- Zurich, Switzerland.jpg
+|   |   |-- logo.jpg
+|   |   |-- logo2.png
+|   |   |-- Luxury
+|   |   |   |-- Bentley Mulliner.png
+|   |   |   |-- range-rover.png
+|   |   |   |-- rolls-royce-ghost.png
+|   |   |   |-- s-class.png
+|   |   |   |-- s-class-cover.png
+|   |   |   `-- urus.png
+|   |   |-- page1.jpg
+|   |   |-- people.png
+|   |   |-- Pickup Trucks
+|   |   |   |-- Ford-F-150-Lightning.png
+|   |   |   |-- ford-f150-raptor.png
+|   |   |   |-- gmc-sierra-1500.png
+|   |   |   |-- musso.png
+|   |   |   |-- ram_trx2.png
+|   |   |   `-- ram_trx2-cover.png
+|   |   |-- playstore.png
+|   |   |-- QUICK WHEELS (2).png
+|   |   |-- roadside_assistance.jpeg
+|   |   |-- Sedan
+|   |   |   |-- .png
+|   |   |   |-- cadillac_cts-v.png
+|   |   |   |-- lexus_es.png
+|   |   |   |-- mazda3.png
+|   |   |   |-- nissan_sentra.png
+|   |   |   |-- subaru_wrx.png
+|   |   |   `-- This PC - Shortcut.lnk
+|   |   |-- smiley-businesswoman-driving-her-car-city.jpg
+|   |   |-- stylish-elegant-woman-car-salon.jpg
+|   |   |-- SUV
+|   |   |   |-- Genesis_GV.png
+|   |   |   |-- hyundai_tucson.png
+|   |   |   |-- jeep-compass.png
+|   |   |   |-- kia_seltos.png
+|   |   |   |-- mazda_cx5.png
+|   |   |   `-- mazda_cx5-cover.png
+|   |   |-- transmission.png
+|   |   |-- travel-luggage.png
+|   |   |-- Untitled design (1).png
+|   |   |-- Van
+|   |   |   |-- .png
+|   |   |   |-- ford_transit.png
+|   |   |   |-- ford_transit-cover.png
+|   |   |   |-- Honda-Odyssey.png
+|   |   |   |-- hyundai-staria.png
+|   |   |   |-- toyota_sienna.png
+|   |   |   `-- volkswagen.png
+|   |   |-- x.png
+|   |   `-- young-couple-choosing-car-car-show-room.jpg
+|   |-- manifest.json
+|   `-- Unused Images
+|       |-- 3d-rendering-abstract-black-white-neon.jpg
+|       |-- 6412173.jpg
+|       |-- AdobeStock_191847455_Preview.jpeg
+|       |-- amazon-pay.png
+|       |-- apple-pay.png
+|       |-- atm-card.png
+|       |-- bank.png
+|       |-- bitcoin (1).png
+|       |-- bitcoin.png
+|       |-- Book Your Ride Now!.png
+|       |-- car-6603726_1920.jpg
+|       |-- card.png
+|       |-- female-tourist-looking-out-car-window.jpg
+|       |-- gas-station.png
+|       |-- google-pay.png
+|       |-- man-driving-car-from-rear-view.jpg
+|       |-- medium-shot-woman-with-car.jpg
+|       |-- pay.png
+|       |-- paypal.png
+|       |-- person-preparing-get-driver-license.jpg
+|       |-- phonepe-icon.png
+|       |-- quick wheels.png
+|       |-- Screenshot 2024-08-28 111129 (1).png
+|       |-- user.png
+|       |-- visa (2).png
+|       |-- visa.png
+|       |-- woman-choosing-car-car-showroom (1).png
+|       `-- woman-choosing-car-car-showroom.jpg
+|-- README.md
+|-- rules-tests
+|   |-- firebase.json
+|   |-- firestore.rules
+|   |-- firestore-debug.log
+|   |-- output.txt
+|   |-- package.json
+|   |-- package-lock.json
+|   |-- storage.rules
+|   `-- test
+|       `-- rules.test.js
+|-- skills-lock.json
+|-- src
+|   |-- App.jsx
+|   |-- components
+|   |   |-- admin
+|   |   |   |-- AddDealerModal.jsx
+|   |   |   |-- AdminExtensionRequests.jsx
+|   |   |   |-- AdminStatusAutomation.jsx
+|   |   |   |-- BreakdownRequests.jsx
+|   |   |   |-- BulkActionBar.jsx
+|   |   |   |-- CarAnalytics.jsx
+|   |   |   |-- DateRangeFilter.jsx
+|   |   |   |-- DealerCommission.jsx
+|   |   |   |-- DealerDocuments.jsx
+|   |   |   |-- DealerLocationModal.jsx
+|   |   |   |-- DealerPerformance.jsx
+|   |   |   |-- DemandAnalytics.jsx
+|   |   |   |-- NoShowAnalytics.jsx
+|   |   |   |-- RetentionAnalytics.jsx
+|   |   |   `-- RevenueRoutes.jsx
+|   |   |-- AdminRoute.jsx
+|   |   |-- AnimatedSection.jsx
+|   |   |-- assistance
+|   |   |   |-- AssistanceRequest.jsx
+|   |   |   `-- ServiceStatus.jsx
+|   |   |-- AttractionsNearby.jsx
+|   |   |-- BackToTop.jsx
+|   |   |-- ColorSpots.jsx
+|   |   |-- CurrencySelector.jsx
+|   |   |-- dealer
+|   |   |   |-- ActiveTripsCard.jsx
+|   |   |   |-- analytics
+|   |   |   |   |-- CustomerSatisfaction.jsx
+|   |   |   |   |-- FleetUtilizationChart.jsx
+|   |   |   |   |-- PerformanceMetrics.jsx
+|   |   |   |   `-- RevenueChart.jsx
+|   |   |   |-- assistance
+|   |   |   |   |-- AssistanceDetailModal.jsx
+|   |   |   |   |-- AssistanceRequestList.jsx
+|   |   |   |   `-- ServiceProviderManager.jsx
+|   |   |   |-- CarDetailModal.jsx
+|   |   |   |-- CommissionPanel.jsx
+|   |   |   |-- DealerDocumentsTab.jsx
+|   |   |   |-- ImageCarousel.jsx
+|   |   |   |-- inspection
+|   |   |   |   |-- DamageReport.jsx
+|   |   |   |   |-- PhotoUpload.jsx
+|   |   |   |   |-- PickupInspection.jsx
+|   |   |   |   `-- ReturnInspection.jsx
+|   |   |   |-- lateReturn
+|   |   |   |   |-- ExtensionRequestManager.jsx
+|   |   |   |   |-- LateReturnList.jsx
+|   |   |   |   |-- LateReturnMonitor.jsx
+|   |   |   |   `-- PenaltyCalculator.jsx
+|   |   |   |-- notifications
+|   |   |   |   |-- DealerNotificationCenter.jsx
+|   |   |   |   `-- NotificationFilters.jsx
+|   |   |   |-- QuickActionBar.jsx
+|   |   |   |-- RevenueWidget.jsx
+|   |   |   |-- TodaysPickupsCard.jsx
+|   |   |   |-- TodaysReturnsCard.jsx
+|   |   |   |-- VehicleAvailabilityCard.jsx
+|   |   |   |-- vehicleStatus
+|   |   |   |   |-- CleaningChecklist.jsx
+|   |   |   |   |-- MaintenanceScheduler.jsx
+|   |   |   |   |-- StatusCard.jsx
+|   |   |   |   `-- VehicleStatusBoard.jsx
+|   |   |   `-- verification
+|   |   |       |-- CustomerIdentityCheck.jsx
+|   |   |       |-- HandoverConfirmation.jsx
+|   |   |       |-- PickupPaymentModal.jsx
+|   |   |       |-- PickupVerificationModal.jsx
+|   |   |       `-- ReturnVerificationModal.jsx
+|   |   |-- DealerRoute.jsx
+|   |   |-- emergency
+|   |   |   |-- emergencyContactCard.jsx
+|   |   |   |-- emergencyHub.jsx
+|   |   |   `-- SOSButton.jsx
+|   |   |-- EmergencyContactModal.jsx
+|   |   |-- Errorboundary.jsx
+|   |   |-- Footer.jsx
+|   |   |-- FuelStationsList.jsx
+|   |   |-- GoogleMapWrapper.jsx
+|   |   |-- LanguageSwitcher.jsx
+|   |   |-- LiveNavigation.jsx
+|   |   |-- Navbar.jsx
+|   |   |-- notifications
+|   |   |   |-- CustomerNotificationRing.jsx
+|   |   |   |-- EnablePushCard.jsx
+|   |   |   |-- NotificationBell.jsx
+|   |   |   |-- NotificationCard.jsx
+|   |   |   |-- NotificationCenter.jsx
+|   |   |   `-- PushPrompt.jsx
+|   |   |-- PermissionGuard.jsx
+|   |   |-- ProfileImageUpload.jsx
+|   |   |-- ReviewModal.jsx
+|   |   |-- RouteMap.jsx
+|   |   |-- ScrollToTop.jsx
+|   |   |-- ServiceCentersList.jsx
+|   |   |-- shared
+|   |   |   |-- InspectionReportViewer.jsx
+|   |   |   |-- PaymentDetailsForm.jsx
+|   |   |   |-- PaymentReceipts.jsx
+|   |   |   |-- PayOnlineButton.jsx
+|   |   |   |-- RazorpayConnectCard.jsx
+|   |   |   |-- ReviewList.jsx
+|   |   |   |-- ReviewsPanel.jsx
+|   |   |   `-- RouteToDealerButton.jsx
+|   |   |-- SocialAuthButtons.jsx
+|   |   |-- ThemeToggle.jsx
+|   |   |-- TollAlerts.jsx
+|   |   |-- TollCalculator.jsx
+|   |   |-- TripExtensionModal.jsx
+|   |   |-- TripTimeline.jsx
+|   |   |-- TwoFactorSetup.jsx
+|   |   |-- TwoFactorVerify.jsx
+|   |   `-- WeatherWidget.jsx
+|   |-- config
+|   |   |-- extraChargePolicy.js
+|   |   |-- legalConfig.js
+|   |   `-- paymentConfig.js
+|   |-- context
+|   |   |-- AuthContext.jsx
+|   |   |-- CurrencyContext.jsx
+|   |   |-- DateRangeContext.jsx
+|   |   |-- LanguageContext.jsx
+|   |   `-- ThemeContext.jsx
+|   |-- data
+|   |   `-- cars.js
+|   |-- firebase.js
+|   |-- functions
+|   |   |-- .eslintrc.js
+|   |   `-- package.json
+|   |-- global.css
+|   |-- hooks
+|   |   |-- adminResponsivePatch.js
+|   |   |-- useAdminNotifications.js
+|   |   |-- useDealerRoute.js
+|   |   |-- useMoney.js
+|   |   |-- useScrollAnimation.js
+|   |   `-- useSystemHealth.js
+|   |-- main.jsx
+|   |-- pages
+|   |   |-- AboutPage.jsx
+|   |   |-- Addons.jsx
+|   |   |-- admin
+|   |   |   |-- AdminEmergencyDashboard.jsx
+|   |   |   |-- AdminSettings.jsx
+|   |   |   |-- AuditLogs.jsx
+|   |   |   |-- DataBackup.jsx
+|   |   |   |-- EmailTemplateEditor.jsx
+|   |   |   |-- ExportReports.jsx
+|   |   |   `-- SystemMonitoring.jsx
+|   |   |-- Admin.jsx
+|   |   |-- Booking.jsx
+|   |   |-- DealerDashboard.jsx
+|   |   |-- DealerPending.jsx
+|   |   |-- DealerSuspended.jsx
+|   |   |-- Fleet.jsx
+|   |   |-- Home.jsx
+|   |   |-- LegalPages.jsx
+|   |   |-- MapTest.jsx
+|   |   |-- Payment.jsx
+|   |   |-- Profile.jsx
+|   |   |-- SignIn.jsx
+|   |   |-- SignUp.jsx
+|   |   `-- TripDashboard.jsx
+|   |-- services
+|   |   |-- bookingCreationService.js
+|   |   `-- statusScheduler.js
+|   |-- styles
+|   |   |-- about.css
+|   |   |-- aboutPage.css
+|   |   |-- addons.css
+|   |   |-- auth.css
+|   |   |-- booking.css
+|   |   |-- cars.css
+|   |   |-- contact.css
+|   |   |-- currency.css
+|   |   |-- dealer.css
+|   |   |-- fleet.css
+|   |   |-- footer.css
+|   |   |-- header.css
+|   |   |-- home.css
+|   |   |-- how.css
+|   |   |-- location.css
+|   |   |-- payment.css
+|   |   |-- profile.css
+|   |   |-- reviews.css
+|   |   |-- scroll.css
+|   |   |-- signinup.css
+|   |   `-- tripDashboard.css
+|   `-- utils
+|       |-- adminUtils.jsx
+|       |-- analyticsUtils.js
+|       |-- apiConfig.js
+|       |-- AssistanceFilters.js
+|       |-- assistanceService.js
+|       |-- assistanceUtils.js
+|       |-- bookingFlow.js
+|       |-- bookingStatus.js
+|       |-- callFunction.js
+|       |-- commissionStatus.js
+|       |-- commissionStatus.test.mjs
+|       |-- currencyUtils.js
+|       |-- dealerNotificationIcons.jsx
+|       |-- dealerNotificationService.js
+|       |-- demandAnalyticsUtils.js
+|       |-- emailService.js
+|       |-- emailValidator.js
+|       |-- emergencyHubService.js
+|       |-- emergencyService.js
+|       |-- extensionCalculator.js
+|       |-- ExtensionFilters.js
+|       |-- focusBooking.js
+|       |-- googleMapsService.js
+|       |-- iconRenderer.jsx
+|       |-- inspectionUtils.js
+|       |-- LateReturnFilters.js
+|       |-- lateReturnUtils.js
+|       |-- locationService.js
+|       |-- mapsApi.js
+|       |-- navigationUtils.js
+|       |-- notificationLinks.js
+|       |-- notificationRing.js
+|       |-- notificationService.js
+|       |-- paymentLedger.js
+|       |-- phoneValidator.js
+|       |-- privateStorage.js
+|       |-- pushClient.js
+|       |-- receiptPdf.js
+|       |-- retentionUtils.js
+|       |-- revenueUtils.js
+|       |-- socialAuth.js
+|       |-- statusAutomationUtils.js
+|       |-- statusTransitions.js
+|       |-- systemHealth.js
+|       |-- systemHealth.test.mjs
+|       |-- systemLogger.js
+|       |-- translations.js
+|       |-- twoFactorService.js
+|       |-- uploadImage.js
+|       |-- vehicleStatusUtils.js
+|       |-- verificationUtils.js
+|       `-- weatherService.js
+|-- vercel.json
+`-- vite.config.js
+
+Excluded generated/dependency directories: .git/, node_modules/, dist/, .firebase/

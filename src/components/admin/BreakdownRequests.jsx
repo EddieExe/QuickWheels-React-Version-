@@ -1131,7 +1131,6 @@ export default function BreakdownRequests({ bookings = [] }) {
                           style={{
                             padding: "8px 18px",
                             borderRadius: "10px",
-                            border: "none",
                             background: "rgba(34,197,94,0.12)",
                             border: "1px solid rgba(34,197,94,0.25)",
                             color: T.green,
@@ -1168,7 +1167,6 @@ export default function BreakdownRequests({ bookings = [] }) {
                           style={{
                             padding: "8px 18px",
                             borderRadius: "10px",
-                            border: "none",
                             background: "rgba(239,68,68,0.08)",
                             border: "1px solid rgba(239,68,68,0.2)",
                             color: T.red,

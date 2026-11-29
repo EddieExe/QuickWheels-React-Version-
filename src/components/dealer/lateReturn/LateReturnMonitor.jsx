@@ -1,123 +1,63 @@
 // src/components/dealer/lateReturn/LateReturnMonitor.jsx
-import { useState, useEffect } from "react";
-import { collection, query, where, onSnapshot, updateDoc, doc } from "firebase/firestore";
+//
+// Read-only banner. It used to rewrite booking statuses and auto-extend trips
+// from the dealer's browser; late fees and status moves are now the server's job
+// (statusScheduler), so this only DISPLAYS what is late.
+import { useState, useEffect, useRef } from "react";
+import { collection, query, where, onSnapshot } from "firebase/firestore";
 import { db } from "../../../firebase";
-import { checkLateStatus, sendLateReturnNotification, processAutoExtension } from "../../../utils/lateReturnUtils";
+import { checkLateStatus, formatDelay, LATE_WATCH_STATUSES } from "../../../utils/lateReturnUtils";
 
-const T = {
-  cyan: "#4ce3f7",
-  green: "#22c55e",
-  orange: "#f59e0b",
-  red: "#ef4444",
-  textSec: "rgba(255,255,255,0.4)",
-};
+const T = { red: "#ef4444", textSec: "rgba(255,255,255,0.4)" };
 
 export default function LateReturnMonitor({ dealerId, onLateDetected }) {
-  const [lateBookings, setLateBookings] = useState([]);
-  const [processing, setProcessing] = useState({});
-  const [lastCheck, setLastCheck] = useState(null);
+  const [bookings, setBookings] = useState([]);
+  const [now, setNow] = useState(() => new Date());
+  const notified = useRef(new Set());
 
-  // Monitor for late returns
   useEffect(() => {
     if (!dealerId) return;
-    
     const q = query(
       collection(db, "bookings"),
       where("dealerId", "==", dealerId),
-      where("status", "in", ["active", "late_return", "critically_late", "overdue"])
+      where("status", "in", LATE_WATCH_STATUSES)
     );
-    
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const bookings = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-      
-      // Check each booking for late status
-      bookings.forEach(async (booking) => {
-        const lateInfo = checkLateStatus(booking);
-        
-        if (lateInfo.isLate) {
-          // Update booking status if changed
-          if (booking.status !== lateInfo.status) {
-            await updateDoc(doc(db, "bookings", booking.id), {
-              status: lateInfo.status,
-              lateDetectedAt: new Date().toISOString(),
-              lateDelayHours: lateInfo.delayHours,
-            });
-            
-            // Send notification on first detection
-            if (!booking.lateNotified) {
-              await sendLateReturnNotification(booking, lateInfo);
-              await updateDoc(doc(db, "bookings", booking.id), {
-                lateNotified: true,
-                lateNotifiedAt: new Date().toISOString(),
-              });
-            }
-            
-            if (onLateDetected) {
-              onLateDetected({ booking, lateInfo });
-            }
-          }
-          
-          // Auto-extend for severe delays (over 12 hours)
-          if (lateInfo.tier === "severe" || lateInfo.tier === "critical") {
-            handleAutoExtension(booking);
-          }
-        }
-      });
-      
-      // Update local state for display
-      const late = bookings
-        .map(booking => {
-          const lateInfo = checkLateStatus(booking);
-          return {
-            ...booking,
-            lateInfo: lateInfo.isLate ? lateInfo : null,
-          };
-        })
-        .filter(booking => booking.lateInfo !== null);
-      
-      setLateBookings(late);
-      setLastCheck(new Date().toLocaleTimeString());
-    });
-    
-    return () => unsubscribe();
+    const unsub = onSnapshot(
+      q,
+      (snap) => setBookings(snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((b) => !b.dropoffConfirmed)),
+      (err) => console.error("LateReturnMonitor:", err)
+    );
+    return () => unsub();
   }, [dealerId]);
-  
-  const handleAutoExtension = async (booking) => {
-    if (processing[booking.id]) return;
-    if (booking.lastAutoExtension && Date.now() - new Date(booking.lastAutoExtension).getTime() < 3600000) {
-      return; // Only auto-extend once per hour
-    }
-    
-    setProcessing(prev => ({ ...prev, [booking.id]: true }));
-    
-    try {
-      const result = await processAutoExtension(booking, 1);
-      if (result.success) {
-        console.log(`Auto-extended booking ${booking.id} by 1 day`);
+
+  useEffect(() => {
+    const t = setInterval(() => setNow(new Date()), 60000);
+    return () => clearInterval(t);
+  }, []);
+
+  const late = bookings
+    .map((b) => ({ ...b, lateInfo: checkLateStatus(b, now) }))
+    .filter((b) => b.lateInfo.isLate)
+    .sort((a, b) => b.lateInfo.delayHours - a.lateInfo.delayHours);
+
+  useEffect(() => {
+    if (!onLateDetected) return;
+    late.forEach((b) => {
+      if (!notified.current.has(b.id)) {
+        notified.current.add(b.id);
+        onLateDetected({ booking: b, lateInfo: b.lateInfo });
       }
-    } catch (error) {
-      console.error("Auto extension failed:", error);
-    } finally {
-      setProcessing(prev => ({ ...prev, [booking.id]: false }));
-    }
-  };
-  
-  if (lateBookings.length === 0) {
-    return null; // Don't show anything if no late returns
-  }
-  
+    });
+  }, [late.map((b) => b.id).join(","), onLateDetected]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (late.length === 0) return null;
+
   return (
     <div style={{
       background: "linear-gradient(135deg, rgba(239,68,68,0.1), rgba(239,68,68,0.05))",
-      border: "1px solid rgba(239,68,68,0.3)",
-      borderRadius: "12px",
-      padding: "12px 16px",
-      marginBottom: "20px",
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "space-between",
-      flexWrap: "wrap",
-      gap: "10px",
+      border: "1px solid rgba(239,68,68,0.3)", borderRadius: "12px", padding: "12px 16px",
+      marginBottom: "20px", display: "flex", alignItems: "center", justifyContent: "space-between",
+      flexWrap: "wrap", gap: "10px",
     }}>
       <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ef4444" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
@@ -127,30 +67,18 @@ export default function LateReturnMonitor({ dealerId, onLateDetected }) {
         </svg>
         <div>
           <p style={{ margin: 0, color: "#fff", fontWeight: "700", fontSize: "13px" }}>
-            {lateBookings.length} Late Return{lateBookings.length !== 1 ? "s" : ""}
+            {late.length} Late Return{late.length !== 1 ? "s" : ""}
           </p>
-          <p style={{ margin: 0, color: T.textSec, fontSize: "11px" }}>
-            Last checked: {lastCheck}
-          </p>
+          <p style={{ margin: 0, color: T.textSec, fontSize: "11px" }}>Updated {now.toLocaleTimeString()}</p>
         </div>
       </div>
-      <div style={{ display: "flex", gap: "8px" }}>
-        {lateBookings.slice(0, 3).map(booking => (
-          <span key={booking.id} style={{
-            padding: "4px 8px",
-            background: "rgba(0,0,0,0.3)",
-            borderRadius: "6px",
-            fontSize: "11px",
-            color: T.red,
-          }}>
-            {booking.carModel} ({Math.round(booking.lateInfo.delayHours)}h)
+      <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+        {late.slice(0, 3).map((b) => (
+          <span key={b.id} style={{ padding: "4px 8px", background: "rgba(0,0,0,0.3)", borderRadius: "6px", fontSize: "11px", color: T.red }}>
+            {b.carModel} ({formatDelay(b.lateInfo.delayHours)})
           </span>
         ))}
-        {lateBookings.length > 3 && (
-          <span style={{ fontSize: "11px", color: T.textSec }}>
-            +{lateBookings.length - 3} more
-          </span>
-        )}
+        {late.length > 3 && <span style={{ fontSize: "11px", color: T.textSec }}>+{late.length - 3} more</span>}
       </div>
     </div>
   );

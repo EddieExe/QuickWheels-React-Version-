@@ -7,6 +7,7 @@ import {
   forecastUpcomingDemand,
   generatePricingSuggestions,
 } from "../../utils/demandAnalyticsUtils";
+import useMoney from "../../hooks/useMoney";
 
 function StatTile({ icon, label, value, sub, color }) {
   return (
@@ -62,6 +63,7 @@ function SectionTitle({ children, color = "#fff" }) {
 const HOUR_LABEL = (h) => h === 0 ? "12am" : h === 12 ? "12pm" : h < 12 ? `${h}am` : `${h - 12}pm`;
 
 export default function DemandAnalytics({ bookings = [], cars = [] }) {
+  const { money } = useMoney();
   const [activeTab, setActiveTab] = useState("peak season");
 
   const peak = useMemo(() => calculatePeakSeasonAnalysis(bookings), [bookings]);
@@ -708,7 +710,7 @@ export default function DemandAnalytics({ bookings = [], cars = [] }) {
                         <div>
                           <p style={{ margin: 0, color: "#fff", fontSize: "12.5px", fontWeight: "700" }}>{c.model}</p>
                           <p style={{ margin: "2px 0 0", color: "rgba(255,255,255,0.4)", fontSize: "11px" }}>
-                            {c.bookingCount} booking{c.bookingCount !== 1 ? "s" : ""} · current ${c.currentPrice}/day
+                            {c.bookingCount} booking{c.bookingCount !== 1 ? "s" : ""} · current {money(c.currentPrice)}/day
                           </p>
                         </div>
                         <div style={{ textAlign: "right" }}>
@@ -720,7 +722,7 @@ export default function DemandAnalytics({ bookings = [], cars = [] }) {
                           </p>
                           {c.adjustmentPct !== 0 && (
                             <p style={{ margin: "2px 0 0", color: "rgba(255,255,255,0.5)", fontSize: "11px" }}>
-                              Suggested: <strong style={{ color: "#22c55e" }}>${c.suggestedPrice}/day</strong> ({c.adjustmentPct > 0 ? "+" : ""}{c.adjustmentPct}%)
+                              Suggested: <strong style={{ color: "#22c55e" }}>{money(c.suggestedPrice)}/day</strong> ({c.adjustmentPct > 0 ? "+" : ""}{c.adjustmentPct}%)
                             </p>
                           )}
                         </div>

@@ -1,10 +1,14 @@
+// src/components/TripExtensionModal.jsx
+
 /**
  * TripExtensionModal.jsx — Production Grade
  *
  * Fixes vs original:
- * - Uses applyExtension() (Firestore transaction) instead of raw updateDoc
- * - Fires notify.extensionRequested() on success
- * - Calls triggerImmediateCheck() so scheduler reacts to new dropoff date
+ * - Sends a REQUEST through the requestExtension Cloud Function (server validates + prices it);
+ *   the dealer approves/rejects, or it auto-confirms after 60 minutes. The browser can no
+ *   longer write the drop-off date or price — see firestore.rules.
+ * - Customer + dealer notifications (sent / approved / rejected) are created by the server
+ * - Shows the request's live status: waiting for the dealer, approved, or not approved
  * - Consistent penalty model (1.5× via extensionCalculator)
  * - 5-second undo window before commit (prevents fat-finger extensions)
  * - Dead code removed (selectedOption state was set but never read)
@@ -22,11 +26,11 @@ import {
   calculateNewDropoffDate,
   formatCurrency,
 } from '../utils/extensionCalculator';
-import { applyExtension } from '../utils/bookingStatus';
-import { triggerImmediateCheck } from '../services/statusScheduler';
-import { notify } from '../utils/notificationService';
+import { getFunctions, httpsCallable } from 'firebase/functions';
+import { collection, query, where, onSnapshot } from 'firebase/firestore';
+import { db } from '../firebase';
 
-export default function TripExtensionModal({ booking, onClose, onExtended }) {
+export default function TripExtensionModal({ booking, onClose, onRequested }) {
   const { user } = useAuth();
 
   const [validation, setValidation] = useState(null);
@@ -42,7 +46,14 @@ export default function TripExtensionModal({ booking, onClose, onExtended }) {
   const commitRef = useRef(null);
 
   const isDemo = booking?.id?.startsWith('demo-');
-  const currencySymbol = booking?.currencySymbol || '₹';
+  // Extension prices are computed in canonical USD (see extensionCalculator). The
+  // customer sees them in the currency they BOOKED in, at the rate locked at
+  // booking time — the same figures as their booking total. (This used to print
+  // the raw USD number next to the booking's symbol, e.g. "₹70" for a ₹6,720 day.)
+  // Bookings from before currencies existed have no symbol: those are USD.
+  const currencySymbol = booking?.currencySymbol || '$';
+  const fxRate = booking?.exchangeRateAtBooking || 1;
+  const fmtMoney = (usd) => formatCurrency((Number(usd) || 0) * fxRate, currencySymbol);
 
   // ── Load validation ──────────────────────────────────────
   useEffect(() => {
@@ -70,9 +81,35 @@ export default function TripExtensionModal({ booking, onClose, onExtended }) {
     };
   }, []);
 
-  // ── Stage extension (start 5s undo window) ──────────────
+  // ── This booking's extension requests, live ───────────────
+  // The customer asks, the dealer decides (or it auto-confirms after 60 minutes), so
+  // the status has to be visible here: waiting / approved / not approved.
+  const [requests, setRequests] = useState([]);
+  const [nowMs, setNowMs] = useState(Date.now());
+  useEffect(() => {
+    if (isDemo || !user?.uid || !booking?.id) return;
+    return onSnapshot(
+      query(collection(db, 'extensionRequests'), where('customerId', '==', user.uid), where('bookingId', '==', booking.id)),
+      (snap) =>
+        setRequests(
+          snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))),
+        ),
+      (err) => console.error('[TripExtensionModal] requests listener:', err),
+    );
+  }, [booking?.id, user?.uid, isDemo]);
+  const pendingRequest = requests.find((r) => r.status === 'pending');
+  const lastDecided = requests.find(
+    (r) => (r.status === 'approved' || r.status === 'rejected') && nowMs - Date.parse(r.processedAt || 0) < 24 * 3600 * 1000,
+  );
+  useEffect(() => {
+    if (!pendingRequest) return;
+    const t = setInterval(() => setNowMs(Date.now()), 20000);
+    return () => clearInterval(t);
+  }, [pendingRequest?.id]);
+
+  // ── Stage a request (start 5s undo window) ──────────────
   function stageExtension(days) {
-    if (loading || pendingExtension) return;
+    if (loading || pendingExtension || pendingRequest) return;
     setError(null);
 
     const cost = calculateExtensionCost(
@@ -108,50 +145,39 @@ export default function TripExtensionModal({ booking, onClose, onExtended }) {
     setCountdown(0);
   }
 
-  // ── Commit extension to Firestore ────────────────────────
+  // ── Send the request ───────────────────────────────────────
+  // Nothing about the booking changes yet: the server prices the request, stores it as
+  // pending, and notifies the dealer, who has 60 minutes to approve or reject it. If
+  // they don't answer, it is confirmed automatically. The browser can no longer write
+  // the drop-off date or the price (the security rules block it).
   async function commitExtension(days, cost, newDropoff) {
     clearInterval(countdownRef.current);
+    clearTimeout(commitRef.current);
     setLoading(true);
     setPendingExtension(null);
     setCountdown(0);
 
     try {
       if (isDemo) {
-        // Demo mode: simulate network delay
+        // Demo mode: nothing is saved or sent — just show what the customer would see.
         await new Promise((r) => setTimeout(r, 700));
+        setRequests([{
+          id: 'demo-request', status: 'pending', requestedDays: days, proposedCharge: cost.totalCost,
+          requestedNewDropoffDate: newDropoff, createdAt: new Date().toISOString(),
+          expiresAt: new Date(Date.now() + 60 * 60000).toISOString(),
+        }]);
       } else {
-        const result = await applyExtension(booking.id, days, cost.totalCost);
-
-        if (!result.success) {
-          throw new Error(result.error || 'Extension failed');
+        const res = await httpsCallable(getFunctions(), 'requestExtension')({ bookingId: booking.id, days });
+        const result = res.data;
+        if (!result?.success) {
+          throw new Error(result?.error || 'Request failed');
         }
-
-        // Fire notification
-        if (user?.uid) {
-          await notify.extensionRequested(user.uid, booking.id, days);
-        }
-
-        // Trigger scheduler to recompute with new dropoff date
-        if (user?.uid) {
-          triggerImmediateCheck(user.uid).catch(() => {});
-        }
+        if (onRequested) onRequested(result);
+        // the live listener shows the new pending request; the customer notification and
+        // the dealer notification are both created by the server
       }
-
-      // Notify parent component
-      if (onExtended) {
-        onExtended({
-          newDropoffDate: newDropoff,
-          newDays: (booking.days || 0) + days,
-          newTotal: (booking.total || 0) + cost.totalCost,
-          extensionCost: cost.totalCost,
-          extensionDays: days,
-        });
-      }
-
-      // Close after brief success flash
-      setTimeout(onClose, 1200);
     } catch (err) {
-      console.error('[TripExtensionModal] Extension failed:', err);
+      console.error('[TripExtensionModal] Request failed:', err);
       const isNetworkError =
         err.message?.includes('unavailable') ||
         err.message?.includes('network') ||
@@ -159,7 +185,7 @@ export default function TripExtensionModal({ booking, onClose, onExtended }) {
       setError(
         isNetworkError
           ? 'Network error. Check your connection and try again.'
-          : err.message || 'Failed to extend trip. Please try again.',
+          : err.message || 'Failed to send the request. Please try again.',
       );
     }
 
@@ -216,7 +242,7 @@ export default function TripExtensionModal({ booking, onClose, onExtended }) {
             <span style={{ fontSize: '24px' }}>📅</span>
             <div>
               <p style={styles.confirmTitle}>
-                Extending by {pendingExtension.days} day{pendingExtension.days > 1 ? 's' : ''}
+                Requesting {pendingExtension.days} extra day{pendingExtension.days > 1 ? 's' : ''}
               </p>
               <p style={styles.confirmSub}>
                 New return: <strong style={{ color: '#4ce3f7' }}>{pendingExtension.newDropoff}</strong>
@@ -225,9 +251,9 @@ export default function TripExtensionModal({ booking, onClose, onExtended }) {
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '14px' }}>
-            <span style={styles.metaLabel}>Extension charge</span>
+            <span style={styles.metaLabel}>Extra cost if approved</span>
             <span style={{ color: '#4ce3f7', fontWeight: '700', fontSize: '14px', fontFamily: 'Quicksand, sans-serif' }}>
-              {formatCurrency(pendingExtension.cost.totalCost, currencySymbol)}
+              {fmtMoney(pendingExtension.cost.totalCost)}
             </span>
           </div>
 
@@ -242,7 +268,7 @@ export default function TripExtensionModal({ booking, onClose, onExtended }) {
               color: '#ef4444',
               fontFamily: 'Quicksand, sans-serif',
             }}>
-              ⚠️ Includes late return surcharge of {formatCurrency(pendingExtension.cost.penaltyFee, currencySymbol)}
+              ⚠️ Includes late return surcharge of {fmtMoney(pendingExtension.cost.penaltyFee)}
             </div>
           )}
 
@@ -275,15 +301,46 @@ export default function TripExtensionModal({ booking, onClose, onExtended }) {
       <div style={styles.center}>
         <Spinner size={32} />
         <p style={{ color: 'rgba(255,255,255,0.4)', fontSize: '13px', marginTop: '12px', fontFamily: 'Quicksand, sans-serif' }}>
-          Applying extension…
+          Sending your request…
         </p>
       </div>
     );
   }
 
   // ── Main view ────────────────────────────────────────────
+  const minsLeft = pendingRequest ? Math.max(0, Math.ceil((Date.parse(pendingRequest.expiresAt) - nowMs) / 60000)) : 0;
   return (
     <div>
+      {/* Waiting for the dealer */}
+      {pendingRequest && (
+        <div style={{ padding: '16px', background: 'rgba(168,85,247,0.08)', border: '1px solid rgba(168,85,247,0.3)', borderRadius: '14px', marginBottom: '12px' }}>
+          <p style={{ margin: '0 0 4px', color: '#c084fc', fontWeight: 700, fontSize: '13px', fontFamily: 'Quicksand, sans-serif' }}>
+            ⏳ Waiting for your dealer
+          </p>
+          <p style={{ margin: '0 0 6px', color: '#fff', fontSize: '13px', fontFamily: 'Quicksand, sans-serif' }}>
+            +{pendingRequest.requestedDays} day{pendingRequest.requestedDays > 1 ? 's' : ''} · new return {pendingRequest.requestedNewDropoffDate} · {fmtMoney(pendingRequest.proposedCharge)}
+          </p>
+          <p style={{ margin: 0, color: 'rgba(255,255,255,0.5)', fontSize: '11px', fontFamily: 'Quicksand, sans-serif' }}>
+            {minsLeft > 0
+              ? `If they don't respond, it is confirmed automatically in about ${minsLeft} min. The extra days are settled when you return the car.`
+              : 'Confirming automatically any moment now…'}
+          </p>
+        </div>
+      )}
+      {/* The dealer's answer */}
+      {!pendingRequest && lastDecided && (
+        <div style={{
+          padding: '12px 14px', borderRadius: '12px', marginBottom: '12px', fontFamily: 'Quicksand, sans-serif', fontSize: '12px',
+          background: lastDecided.status === 'approved' ? 'rgba(34,197,94,0.08)' : 'rgba(239,68,68,0.08)',
+          border: `1px solid ${lastDecided.status === 'approved' ? 'rgba(34,197,94,0.3)' : 'rgba(239,68,68,0.3)'}`,
+          color: lastDecided.status === 'approved' ? '#4ade80' : '#f87171',
+        }}>
+          {lastDecided.status === 'approved'
+            ? `✅ +${lastDecided.requestedDays} day${lastDecided.requestedDays > 1 ? 's' : ''} approved${lastDecided.autoApproved ? ' (confirmed automatically)' : ''} — new return ${lastDecided.requestedNewDropoffDate}.`
+            : `❌ Your last request wasn't approved${lastDecided.notes ? `: ${lastDecided.notes}` : '.'} Please return the car at the original time or contact your dealer.`}
+        </div>
+      )}
+
       {/* Late return warning */}
       {validation.isLate && (
         <div style={styles.warningBox}>
@@ -302,7 +359,7 @@ export default function TripExtensionModal({ booking, onClose, onExtended }) {
       {/* Trip summary row */}
       <div style={styles.infoBox}>
         <Row label="Current return" value={booking?.dropoffDate || '—'} />
-        <Row label="Daily rate" value={`${formatCurrency(validation.dailyRate, currencySymbol)}/day`} accent />
+        <Row label="Daily rate" value={`${fmtMoney(validation.dailyRate)}/day`} accent />
         <Row
           label="Time remaining"
           value={
@@ -329,9 +386,9 @@ export default function TripExtensionModal({ booking, onClose, onExtended }) {
               <QuickOption
                 key={opt.id}
                 option={opt}
-                currencySymbol={currencySymbol}
+                fmtMoney={fmtMoney}
                 onSelect={() => stageExtension(opt.days)}
-                disabled={loading}
+                disabled={loading || !!pendingRequest}
               />
             ))}
           </div>
@@ -362,7 +419,7 @@ export default function TripExtensionModal({ booking, onClose, onExtended }) {
         {/* Cost preview */}
         <div style={{ marginLeft: 'auto', textAlign: 'right' }}>
           <div style={{ color: '#4ce3f7', fontSize: '13px', fontWeight: '700', fontFamily: 'Quicksand, sans-serif' }}>
-            {formatCurrency(customCost.totalCost, currencySymbol)}
+            {fmtMoney(customCost.totalCost)}
           </div>
           {customNewDropoff && (
             <div style={{ color: 'rgba(255,255,255,0.3)', fontSize: '10px', fontFamily: 'Quicksand, sans-serif' }}>
@@ -371,17 +428,17 @@ export default function TripExtensionModal({ booking, onClose, onExtended }) {
           )}
           {customCost.penaltyFee > 0 && (
             <div style={{ color: '#ef4444', fontSize: '10px', fontFamily: 'Quicksand, sans-serif' }}>
-              +{formatCurrency(customCost.penaltyFee, currencySymbol)} late fee
+              +{fmtMoney(customCost.penaltyFee)} late fee
             </div>
           )}
         </div>
 
         <button
           onClick={() => stageExtension(customDays)}
-          disabled={loading}
-          style={styles.primaryBtn}
+          disabled={loading || !!pendingRequest}
+          style={{ ...styles.primaryBtn, opacity: pendingRequest ? 0.5 : 1 }}
         >
-          Extend
+          Request Extension
         </button>
       </div>
 
@@ -397,7 +454,7 @@ export default function TripExtensionModal({ booking, onClose, onExtended }) {
 
 // ── Sub-components ───────────────────────────────────────────
 
-function QuickOption({ option, currencySymbol, onSelect, disabled }) {
+function QuickOption({ option, fmtMoney, onSelect, disabled }) {
   const [hovered, setHovered] = useState(false);
 
   return (
@@ -425,7 +482,7 @@ function QuickOption({ option, currencySymbol, onSelect, disabled }) {
         {option.label}
       </div>
       <div style={{ color: '#4ce3f7', fontSize: '11px', fontWeight: '600' }}>
-        {formatCurrency(option.cost.totalCost, currencySymbol)}
+        {fmtMoney(option.cost.totalCost)}
       </div>
       {option.cost.penaltyFee > 0 && (
         <div style={{ color: '#ef4444', fontSize: '9px', marginTop: '2px' }}>

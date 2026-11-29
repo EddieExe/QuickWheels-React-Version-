@@ -1,6 +1,8 @@
 // src/components/admin/DealerPerformance.jsx
 import { useState, useMemo, useEffect, useRef } from "react";
 import jsPDF from "jspdf";
+import useMoney from "../../hooks/useMoney";
+import { bookingRevenueUsd, sumRevenueUsd, countRevenueBookings, revenueDate, isRevenueBooking } from "../../utils/revenueUtils";
 
 function toDate(val) {
   if (!val) return null;
@@ -8,11 +10,6 @@ function toDate(val) {
   return new Date(val);
 }
 
-function fmt(n, prefix = "₹") {
-  if (n >= 100000) return `${prefix}${(n / 100000).toFixed(1)}L`;
-  if (n >= 1000)   return `${prefix}${(n / 1000).toFixed(1)}K`;
-  return `${prefix}${Math.round(n || 0)}`;
-}
 
 function monthKey(d) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
@@ -60,8 +57,9 @@ function computeScorecard(dealer, bookings, reviews) {
     ? responseTimes.reduce((s,r) => s+r, 0) / responseTimes.length
     : null;
 
-  const revenue = dealerBookings.reduce((s, b) => s + (b.total || 0), 0);
-  const avgBookingValue = total > 0 ? revenue / total : 0;
+  // Revenue = trips that really started (same rule as the dealer screens).
+  const revenue = sumRevenueUsd(dealerBookings);
+  const avgBookingValue = countRevenueBookings(dealerBookings) > 0 ? revenue / countRevenueBookings(dealerBookings) : 0;
 
   const now = new Date();
   const monthlyRevenue = {};
@@ -69,11 +67,11 @@ function computeScorecard(dealer, bookings, reviews) {
     const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
     monthlyRevenue[monthKey(d)] = 0;
   }
-  dealerBookings.forEach(b => {
-    const d = toDate(b.createdAt);
+  dealerBookings.filter(isRevenueBooking).forEach(b => {
+    const d = revenueDate(b);
     if (!d) return;
     const key = monthKey(d);
-    if (key in monthlyRevenue) monthlyRevenue[key] += (b.total || 0);
+    if (key in monthlyRevenue) monthlyRevenue[key] += bookingRevenueUsd(b);
   });
   const revenueTrend = Object.entries(monthlyRevenue).map(([key, val]) => ({
     month: monthLabel(key), value: val,
@@ -111,7 +109,8 @@ function computeScorecard(dealer, bookings, reviews) {
 }
 
 // ── PDF Export ────────────────────────────────────────────────────────────────
-function exportScorecardPDF(sc) {
+function exportScorecardPDF(sc, money) {
+  // money(): the signed-in admin's currency, printed as a code ("INR 57,406") because jsPDF's built-in fonts cannot draw ₹ or د.إ.
   const doc = new jsPDF();
 
   doc.setFillColor(15, 11, 28);
@@ -163,8 +162,8 @@ function exportScorecardPDF(sc) {
     ["Cancellation Rate (by dealer)", `${sc.cancellationRate.toFixed(1)}%`],
     ["No-Show Rate",        `${sc.noShowRate.toFixed(1)}%`],
     ["Avg Response Time",   sc.avgResponseHours !== null ? `${sc.avgResponseHours.toFixed(1)} hrs` : "—"],
-    ["Total Revenue",       `₹${sc.revenue.toLocaleString("en-IN")}`],
-    ["Avg Booking Value",   `₹${sc.avgBookingValue.toFixed(0)}`],
+    ["Total Revenue",       money(sc.revenue, { code: true })],
+    ["Avg Booking Value",   money(sc.avgBookingValue, { code: true, decimals: 0, fixed: true })],
     ["Average Rating",      sc.avgRating !== null ? `${sc.avgRating.toFixed(1)} / 5 (${sc.reviewCount} reviews)` : "No reviews yet"],
   ];
 
@@ -208,7 +207,7 @@ function exportScorecardPDF(sc) {
     doc.setTextColor(71, 85, 105);
     doc.text(t.month, x + barW/2, y + 36, { align: "center" });
     doc.setFontSize(6);
-    doc.text(`₹${Math.round(t.value/1000)}K`, x + barW/2, y + 30 - barH - 2, { align: "center" });
+    doc.text(money(t.value, { code: true, compact: true }), x + barW/2, y + 30 - barH - 2, { align: "center" });
   });
 
   y += 48;
@@ -422,13 +421,14 @@ function MetricRow({ label, value, color = "rgba(255,255,255,0.75)" }) {
 }
 
 function MiniBarChart({ data }) {
+  const { money } = useMoney();
   const max = Math.max(...data.map(d => d.value), 1);
   return (
     <div className="dp-barchart">
       {data.map((d, i) => (
         <div key={d.month} className="dp-bar-col">
           <div className="dp-bar-track">
-            <span className="dp-bar-tip">{fmt(d.value)}</span>
+            <span className="dp-bar-tip">{money(d.value, { compact: true })}</span>
             <div
               className="dp-bar-fill"
               style={{
@@ -446,6 +446,7 @@ function MiniBarChart({ data }) {
 
 // ── Main Component ────────────────────────────────────────────────────────────
 export default function DealerPerformance({ dealers = [], bookings = [], reviews = [], onClose }) {
+  const { money } = useMoney();
   const [sortBy, setSortBy]       = useState("score");
   const [search, setSearch]       = useState("");
   const [expanded, setExpanded]   = useState(null);
@@ -977,7 +978,7 @@ export default function DealerPerformance({ dealers = [], bookings = [], reviews
             </div>
             <div className="dp-sh-foot">
               <span className="dp-live-pill"><span className="dp-live-dot" />Live Grid</span>
-              <span className="dp-sh-revenue">{fmt(summary.totalRevenue)}</span>
+              <span className="dp-sh-revenue">{money(summary.totalRevenue, { compact: true })}</span>
             </div>
           </div>
 
@@ -1045,7 +1046,7 @@ export default function DealerPerformance({ dealers = [], bookings = [], reviews
               { icon: <Icons.Chart />, label: "AVG SCORE", value: animAvgScore, color: scoreColor(summary.avgScore) },
               { icon: <Icons.Trophy />, label: "EXCELLENT", value: animExcellent, color: "#10b981" },
               { icon: <Icons.Alert />, label: "CRITICAL", value: animCritical, color: "#ef4444" },
-              { icon: <Icons.Dollar />, label: "TOTAL GROSS", value: fmt(animRevenue), color: "#a855f7" },
+              { icon: <Icons.Dollar />, label: "TOTAL GROSS", value: money(animRevenue, { compact: true }), color: "#a855f7" },
             ].map(({ icon, label, value, color }, i) => (
               <div key={label} className="dp-summary-card" style={{ animation: `dpFadeInUp 0.5s cubic-bezier(0.16,1,0.3,1) both ${i * 0.06}s` }}>
                 <div className="dp-summary-icon" style={{ color }}>{icon}</div>
@@ -1103,7 +1104,7 @@ export default function DealerPerformance({ dealers = [], bookings = [], reviews
                           <p className="dp-quick-kpi-label">RATING</p>
                         </div>
                         <div className="dp-quick-kpi gross">
-                          <p className="dp-quick-kpi-val" style={{ color: "#c084fc" }}>{fmt(sc.revenue)}</p>
+                          <p className="dp-quick-kpi-val" style={{ color: "#c084fc" }}>{money(sc.revenue, { compact: true })}</p>
                           <p className="dp-quick-kpi-label">GROSS</p>
                         </div>
                       </div>
@@ -1140,8 +1141,8 @@ export default function DealerPerformance({ dealers = [], bookings = [], reviews
                           <div className="dp-module-card">
                             <p className="dp-module-title" style={{ marginBottom: "4px" }}>Fiscal Ledgers</p>
                             <div className="dp-module-rows" style={{ marginBottom: "4px" }}>
-                              <MetricRow label="Cumulative" value={fmt(sc.revenue)} color="#10b981" />
-                              <MetricRow label="Avg Yield" value={fmt(sc.avgBookingValue)} />
+                              <MetricRow label="Cumulative" value={money(sc.revenue, { compact: true })} color="#10b981" />
+                              <MetricRow label="Avg Yield" value={money(sc.avgBookingValue, { compact: true })} />
                             </div>
                             <MiniBarChart data={sc.revenueTrend} />
                           </div>
@@ -1159,7 +1160,7 @@ export default function DealerPerformance({ dealers = [], bookings = [], reviews
 
                         <div className="dp-actions-bar">
                           <button
-                            onClick={(e) => { e.stopPropagation(); exportScorecardPDF(sc); }}
+                            onClick={(e) => { e.stopPropagation(); exportScorecardPDF(sc, money); }}
                             className="dp-pdf-btn"
                           >
                             <Icons.Pdf />

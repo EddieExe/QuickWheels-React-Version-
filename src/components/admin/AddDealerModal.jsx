@@ -6,6 +6,10 @@ import { createUserWithEmailAndPassword, updateProfile } from "firebase/auth";
 import { auth } from "../../firebase";
 import { sendWelcomeEmail } from "../../utils/emailService";
 import { PAYMENT_CONFIG } from "../../config/paymentConfig";
+import useMoney from "../../hooks/useMoney";
+
+// Illustrative booking used by the commission preview, in each currency's own units.
+const EXAMPLE_BOOKING = { INR: 5000, USD: 50, EUR: 50, GBP: 40, CAD: 70, AUD: 75, JPY: 7500, AED: 200 };
 
 const INITIAL_FORM = {
   // Account
@@ -26,6 +30,8 @@ const INITIAL_FORM = {
 };
 
 export default function AddDealerModal({ onClose, onSuccess }) {
+  const { local, currency } = useMoney();
+  const exampleBase = EXAMPLE_BOOKING[currency] || 50;
   const [form, setForm]       = useState(INITIAL_FORM);
   const [step, setStep]       = useState(1); // 1=account, 2=business, 3=settings
   const [loading, setLoading] = useState(false);
@@ -383,20 +389,20 @@ export default function AddDealerModal({ onClose, onSuccess }) {
                   border: "1px solid rgba(255,255,255,0.07)",
                 }}>
                   <p style={{ margin: "0 0 10px", color: "rgba(255,255,255,0.4)", fontSize: "11px",
-                    fontWeight: "700", letterSpacing: "0.06em" }}>EXAMPLE: ₹5,000 BOOKING</p>
+                    fontWeight: "700", letterSpacing: "0.06em" }}>EXAMPLE: {local(exampleBase, { decimals: 0 })} BOOKING</p>
                   {(() => {
                     const rate     = parseFloat(form.commissionRate) / 100;
-                    const fee      = 5000 * rate;
-                    const dealer   = 5000 - fee;
+                    const fee      = exampleBase * rate;
+                    const dealer   = exampleBase - fee;
                     const tax      = fee * 0.18;
                     const net      = fee - tax;
                     return (
                       <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                         {[
-                          ["Dealer Earns",       `₹${dealer.toFixed(0)}`, "#22c55e"],
-                          ["Platform Fee",       `₹${fee.toFixed(0)}`,    "#4ce3f7"],
-                          ["GST on Fee (18%)",   `₹${tax.toFixed(0)}`,    "#f59e0b"],
-                          ["Net Platform Rev",   `₹${net.toFixed(0)}`,    "#a855f7"],
+                          ["Dealer Earns",       local(dealer, { decimals: 0, fixed: true }), "#22c55e"],
+                          ["Platform Fee",       local(fee, { decimals: 0, fixed: true }),    "#4ce3f7"],
+                          ["GST on Fee (18%)",   local(tax, { decimals: 0, fixed: true }),    "#f59e0b"],
+                          ["Net Platform Rev",   local(net, { decimals: 0, fixed: true }),    "#a855f7"],
                         ].map(([l, v, c]) => (
                           <div key={l} style={{ display: "flex", justifyContent: "space-between" }}>
                             <span style={{ color: "rgba(255,255,255,0.4)", fontSize: "12px" }}>{l}</span>

@@ -10,6 +10,7 @@ import { auth, db } from "../firebase";
 import { doc, setDoc, collection, addDoc, getDoc } from "firebase/firestore";
 import { sendWelcomeEmail } from "../utils/emailService";
 import validateEmail from "../utils/emailValidator";
+import { TERMS_VERSION } from "../config/legalConfig";
 import { signInWithGoogle, signInWithMicrosoft } from "../utils/socialAuth";
 import SocialAuthButtons from "../components/SocialAuthButtons";
 import ColorSpots from "../components/ColorSpots";
@@ -101,6 +102,29 @@ function FancyButtonFx() {
   );
 }
 
+// Tick-box shown before any account is created (email, dealer, Google, Microsoft).
+function TermsCheck({ checked, onChange }) {
+  return (
+    <label
+      style={{
+        display: "flex", gap: "10px", alignItems: "flex-start",
+        margin: "6px 0 14px", fontSize: "12.5px", lineHeight: 1.6,
+        color: "rgba(255,255,255,0.7)", cursor: "pointer", textAlign: "left",
+      }}
+    >
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        style={{ marginTop: "3px", width: "16px", height: "16px", cursor: "pointer", flexShrink: 0 }}
+      />
+      <span>
+        I have read and agree to the <a href="/terms" target="_blank" rel="noreferrer" style={{ color: "#c084fc" }}>Terms of Service</a>, the <a href="/privacy" target="_blank" rel="noreferrer" style={{ color: "#c084fc" }}>Privacy Policy</a> and the <a href="/cancellation-policy" target="_blank" rel="noreferrer" style={{ color: "#c084fc" }}>Cancellation and Refund Policy</a>
+      </span>
+    </label>
+  );
+}
+
 function SignUp() {
   const [accountType, setAccountType] = useState("user");
   const [step, setStep] = useState(1);
@@ -120,6 +144,12 @@ function SignUp() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [emailHint, setEmailHint] = useState("");
+  const [agreedTerms, setAgreedTerms] = useState(false);
+  const TERMS_MESSAGE = "Please tick the box to accept the Terms, Privacy Policy and Cancellation Policy.";
+  // Saved on the user record so there is proof of what was accepted and when.
+  function termsRecord() {
+    return { termsAcceptedAt: new Date().toISOString(), termsVersion: TERMS_VERSION };
+  }
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -172,12 +202,17 @@ function SignUp() {
       return; 
     }
 
+    if (!agreedTerms) {
+      setError(TERMS_MESSAGE);
+      return;
+    }
+
     setLoading(true);
     try {
       const result = await createUserWithEmailAndPassword(auth, email, password);
       await updateProfile(result.user, { displayName: username });
       
-      await createUserDocument(email, username, "user");
+      await createUserDocument(email, username, "user", termsRecord());
       
       await sendEmailVerification(result.user);
       await sendWelcomeEmail(username, email);
@@ -223,6 +258,11 @@ function SignUp() {
       return; 
     }
 
+    if (!agreedTerms) {
+      setError(TERMS_MESSAGE);
+      return;
+    }
+
     setLoading(true);
     try {
       const result = await createUserWithEmailAndPassword(auth, email, password);
@@ -249,6 +289,7 @@ function SignUp() {
       await createUserDocument(email, username, "dealer", {
         dealerId: dealerRef.id,
         dealerStatus: "pending",
+        ...termsRecord(),
       });
 
       await sendEmailVerification(result.user);
@@ -277,6 +318,10 @@ function SignUp() {
 
   // ── Google Sign Up ──
   async function handleGoogleSignUp() {
+    if (!agreedTerms) {
+      setError(TERMS_MESSAGE);
+      return;
+    }
     setLoading(true);
     setError("");
     
@@ -287,7 +332,7 @@ function SignUp() {
       const userDoc = await getDoc(doc(db, "users", user.email));
       
       if (!userDoc.exists()) {
-        await createUserDocument(user.email, user.displayName || user.email.split('@')[0], "user");
+        await createUserDocument(user.email, user.displayName || user.email.split('@')[0], "user", termsRecord());
         await sendWelcomeEmail(user.displayName || user.email.split('@')[0], user.email);
         localStorage.setItem("signupSuccess", "welcome");
       }
@@ -302,6 +347,10 @@ function SignUp() {
 
   // ── Microsoft Sign Up ──
   async function handleMicrosoftSignUp() {
+    if (!agreedTerms) {
+      setError(TERMS_MESSAGE);
+      return;
+    }
     setLoading(true);
     setError("");
     
@@ -312,7 +361,7 @@ function SignUp() {
       const userDoc = await getDoc(doc(db, "users", user.email));
       
       if (!userDoc.exists()) {
-        await createUserDocument(user.email, user.displayName || user.email.split('@')[0], "user");
+        await createUserDocument(user.email, user.displayName || user.email.split('@')[0], "user", termsRecord());
         await sendWelcomeEmail(user.displayName || user.email.split('@')[0], user.email);
         localStorage.setItem("signupSuccess", "welcome");
       }
@@ -337,7 +386,7 @@ function SignUp() {
   }, []);
 
   return (
-    <div className="auth-container">
+    <div className="auth-container signup-page">
       <div className="stars-container">
         <div id="stars"></div>
         <div id="stars2"></div>
@@ -568,7 +617,7 @@ function SignUp() {
                   value={formData.businessAddress}
                   onChange={handleChange}
                 />
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "20px" }}>
+                <div className="two_col_grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "20px" }}>
                   <Field 
                     label="City"  
                     name="city"  
@@ -584,7 +633,7 @@ function SignUp() {
                     onChange={handleChange}
                   />
                 </div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "20px" }}>
+                <div className="two_col_grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "20px" }}>
                   <Field 
                     label="Country" 
                     name="country" 
@@ -604,7 +653,7 @@ function SignUp() {
                 <div style={{ display: "flex", gap: "10px" }}>
                   <button type="button" onClick={() => setStep(1)}
                     className="secondary_btn" style={{ flex: 0.5 }}>
-                    ← Back
+                    Back
                   </button>
                   <button
                     type="button"
@@ -620,7 +669,7 @@ function SignUp() {
                     className="signup_btn signin_btn btn"
                     style={{ flex: 1 }}
                   >
-                    More Details →
+                    More Details
                   </button>
                 </div>
               </>
@@ -670,10 +719,12 @@ function SignUp() {
                   24–48 hours before going live.
                 </div>
 
+                <TermsCheck checked={agreedTerms} onChange={setAgreedTerms} />
+
                 <div style={{ display: "flex", gap: "10px" }}>
                   <button type="button" onClick={() => setStep(2)}
                     className="secondary_btn" style={{ flex: 0.5 }}>
-                    ← Back
+                    Back
                   </button>
                   <button
                     type="submit"
@@ -689,11 +740,16 @@ function SignUp() {
           </>
         )}
 
+        {/* Terms: must be ticked before the Sign Up button OR Google / Microsoft sign-up */}
+        {accountType === "user" && (
+          <TermsCheck checked={agreedTerms} onChange={setAgreedTerms} />
+        )}
+
         {/* Submit for regular user */}
         {accountType === "user" && (
           <button
             type="submit"
-            className="book_btn qw_fancy_btn signup_btn"
+            className="qw_fancy_btn signup_btn"
             disabled={loading}
           >
             <FancyButtonFx />

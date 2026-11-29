@@ -1,21 +1,16 @@
 // src/components/admin/DealerCommission.jsx
 import { useState, useEffect, useMemo, useRef } from "react";
-import { doc, updateDoc, Timestamp, collection, addDoc } from "firebase/firestore";
+import { doc, setDoc, Timestamp, collection, addDoc, getDocs } from "firebase/firestore";
+import { getFunctions, httpsCallable } from "firebase/functions";
 import { db } from "../../firebase";
 import { useAuth } from "../../context/AuthContext";
-import { useDateRange } from "../../context/DateRangeContext";
 import { PAYMENT_CONFIG } from "../../config/paymentConfig";
-import {
-  getDealerUnsettledCommissions,
-  getDealerPayouts,
-  createPayoutRecord,
-} from "../../utils/paymentLedger";
+import { callFunction, errorText } from "../../utils/callFunction";
+import { isLiveEntry, isSettled, isOverdue, tagFor, amountText, rupees, inrOf } from "../../utils/commissionStatus";
+import useMoney from "../../hooks/useMoney";
+import CommissionStatementTool from "../shared/CommissionStatementTool";
+import { bookingRevenueUsd, sumRevenueUsd, countRevenueBookings, revenueDate, isRevenueBooking } from "../../utils/revenueUtils";
 
-function fmt(n, prefix = "₹") {
-  if (n >= 100000) return `${prefix}${(n / 100000).toFixed(1)}L`;
-  if (n >= 1000)   return `${prefix}${(n / 1000).toFixed(1)}K`;
-  return `${prefix}${Math.round(n || 0).toLocaleString("en-IN")}`;
-}
 
 function toDate(val) {
   if (!val) return null;
@@ -194,21 +189,64 @@ function useCountUp(target, duration = 900, active = true) {
 }
 
 // ── Main Component ────────────────────────────────────────────────────────────
-export default function DealerCommission({ dealers = [], bookings = [], onClose }) {
+export default function DealerCommission({ dealers = [], bookings = [], commissions = [], onClose }) {
+  const { money, symbol } = useMoney();
   const { user } = useAuth();
-  const { filterByRange } = useDateRange();
 
   const [search, setSearch]               = useState("");
+  // Which period the revenue / fee numbers cover. All time by default, so the totals match the other revenue screens.
+  const [period, setPeriod]                = useState("all");
   const [editingRate, setEditingRate]      = useState(null);
+  // One-time, safe clean-up of payout entries for old bookings (never deletes anything).
+  const [repair, setRepair] = useState({ busy: false, msg: "", canApply: false });
+  // The commission rate that was LOCKED on each booking when it was confirmed. Changing a dealer's rate
+  // later only affects new bookings, so old bookings must keep showing the rate they were made with.
+  const [savedRates, setSavedRates] = useState({});
+  // Rates just saved on this screen, so the new rate shows at once (the dealer list reloads later).
+  const [ratePatch, setRatePatch]    = useState({});
+  useEffect(() => {
+    let alive = true;
+    getDocs(collection(db, "commissions"))
+      .then((snap) => {
+        if (!alive) return;
+        const map = {};
+        snap.docs.forEach((d) => {
+          const x = d.data();
+          const r = Number(x.commissionRate);
+          if (x.bookingDocId && Number.isFinite(r) && x.status !== "void") map[x.bookingDocId] = r;
+        });
+        setSavedRates(map);
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  async function runRepair(dryRun) {
+    setRepair({ busy: true, msg: "", canApply: false });
+    try {
+      const { data } = await httpsCallable(getFunctions(), "repairLedger", { timeout: 300000 })({ dryRun });
+      const skippedNote = data.skipped > 0 ? ` (${data.skipped} booking(s) skipped: refund not recorded yet)` : "";
+      if (dryRun) {
+        setRepair({
+          busy: false,
+          canApply: data.entriesChanged > 0 || data.customerLinks > 0,
+          msg: data.entriesChanged > 0 || data.customerLinks > 0
+            ? `${data.bookingsChanged} old booking(s) have ${data.entriesChanged} payout entries to correct, and ${data.customerLinks || 0} dealer-customer link(s) are missing. Nothing is deleted: cancelled ones are marked void and completed ones get their final amount.${skippedNote}`
+            : `All good. ${data.bookingsChecked} bookings checked, nothing needs fixing.${skippedNote}`,
+        });
+      } else {
+        setRepair({ busy: false, canApply: false, msg: `Done. ${data.entriesChanged} entries corrected on ${data.bookingsChanged} bookings, ${data.customerLinks || 0} customer link(s) added. Close and reopen this screen to see the new totals.${skippedNote}` });
+      }
+    } catch (e) {
+      setRepair({ busy: false, canApply: false, msg: (e && e.message) || "Could not run the check. Please try again." });
+    }
+  }
   const [rateInput, setRateInput]          = useState("");
   const [savingRate, setSavingRate]        = useState(false);
   const [expanded, setExpanded]            = useState(null);
-  const [unsettled, setUnsettled]          = useState({});
-  const [payoutHistory, setPayoutHistory]  = useState({});
-  const [loadingDealer, setLoadingDealer]  = useState(null);
-  const [payoutModal, setPayoutModal]      = useState(null);
-  const [payoutForm, setPayoutForm]        = useState({ method: "bank_transfer", referenceNumber: "", notes: "" });
-  const [processingPayout, setProcessingPayout] = useState(false);
+  const [receiveModal, setReceiveModal]    = useState(null); // { dealer, entries }
+  const [receiveForm, setReceiveForm]      = useState({ method: "bank_transfer", referenceNumber: "", notes: "" });
+  const [processingReceive, setProcessingReceive] = useState(false);
+  const [receiveError, setReceiveError]    = useState("");
   const [mounted, setMounted]              = useState(false);
   const [activeFilter, setActiveFilter]    = useState("all");
   const [filtersOpen, setFiltersOpen]      = useState(false);
@@ -223,18 +261,42 @@ export default function DealerCommission({ dealers = [], bookings = [], onClose 
     [dealers]
   );
 
+  // Commission entries per dealer (live list from Admin.jsx): still unpaid, and already paid.
+  const { unsettled, paidEntries } = useMemo(() => {
+    const u = {};
+    const p = {};
+    approvedDealers.forEach((d) => { u[d.id] = []; p[d.id] = []; });
+    commissions.filter(isLiveEntry).forEach((c) => {
+      const bucket = isSettled(c) ? p : u;
+      (bucket[c.dealerId] ||= []).push(c);
+    });
+    const ms = (v) => (v && typeof v.toDate === "function" ? v.toDate().getTime() : v && v.seconds ? v.seconds * 1000 : 0);
+    Object.values(u).forEach((l) => l.sort((a, b) => ms(a.finalizedAt || a.createdAt) - ms(b.finalizedAt || b.createdAt)));
+    Object.values(p).forEach((l) => l.sort((a, b) => ms(b.settledAt || b.settlement?.paidAt) - ms(a.settledAt || a.settlement?.paidAt)));
+    return { unsettled: u, paidEntries: p };
+  }, [commissions, approvedDealers]);
+
   // ── Calculate per-dealer revenue summary from bookings ────────────────────
   const dealerStats = useMemo(() => {
-    const rangeBookings = filterByRange(bookings, "createdAt").filter(b =>
-      !["cancelled", "rejected"].includes(b.status)
-    );
+    // Only trips that really started count (same rule as every other revenue screen).
+    // The date is the one every other revenue screen uses (when the trip started), NOT the booking-created date.
+    const inPeriod = (b) => {
+      if (period === "all") return true;
+      const d = revenueDate(b);
+      if (!d) return false;
+      const now = new Date();
+      if (period === "30") return d <= now && now.getTime() - d.getTime() <= 30 * 86400000;
+      if (period === "month") return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
+      return d.getFullYear() === now.getFullYear(); // "year"
+    };
+    const rangeBookings = bookings.filter(isRevenueBooking).filter(inPeriod);
 
     return approvedDealers.map(dealer => {
-      const rate = dealer.commissionRate ?? PAYMENT_CONFIG.DEFAULT_COMMISSION_RATE;
+      const rate = ratePatch[dealer.id] ?? dealer.commissionRate ?? PAYMENT_CONFIG.DEFAULT_COMMISSION_RATE;
       const dealerBookings = rangeBookings.filter(b => b.dealerId === dealer.id);
 
-      const gross = dealerBookings.reduce((s, b) => s + (b.total || 0), 0);
-      const platformFee = gross * rate;
+      const gross = sumRevenueUsd(dealerBookings);
+      const platformFee = dealerBookings.reduce((s, b) => s + bookingRevenueUsd(b) * (savedRates[b.id] ?? rate), 0);
       const dealerEarning = gross - platformFee;
 
       return {
@@ -243,7 +305,7 @@ export default function DealerCommission({ dealers = [], bookings = [], onClose 
         gross, platformFee, dealerEarning,
       };
     });
-  }, [approvedDealers, bookings, filterByRange]);
+  }, [approvedDealers, bookings, period, savedRates, ratePatch]);
 
   const filtered = useMemo(() => {
     let list = dealerStats;
@@ -252,9 +314,9 @@ export default function DealerCommission({ dealers = [], bookings = [], onClose 
       list = list.filter(d => d.dealer.businessName?.toLowerCase().includes(s));
     }
     if (activeFilter === "pending") {
-      list = list.filter(d => (unsettled[d.dealer.id]?.reduce((s,c) => s+(c.dealerEarning||0),0) || 0) > 0);
+      list = list.filter(d => (unsettled[d.dealer.id]?.length || 0) > 0);
     } else if (activeFilter === "settled") {
-      list = list.filter(d => !((unsettled[d.dealer.id]?.reduce((s,c) => s+(c.dealerEarning||0),0) || 0) > 0));
+      list = list.filter(d => !((unsettled[d.dealer.id]?.length || 0) > 0));
     }
     return list;
   }, [dealerStats, search, activeFilter, unsettled]);
@@ -274,30 +336,8 @@ export default function DealerCommission({ dealers = [], bookings = [], onClose 
   const animEarnings  = useCountUp(summary.totalDealerEarning, 1000, mounted);
   const animRate      = useCountUp(summary.avgRate * 100, 900, mounted);
 
-  // ── Load unsettled commissions + payout history for a dealer ──────────────
-  async function loadDealerFinancials(dealerId) {
-    setLoadingDealer(dealerId);
-    try {
-      const [commissions, payouts] = await Promise.all([
-        getDealerUnsettledCommissions(dealerId),
-        getDealerPayouts(dealerId),
-      ]);
-      setUnsettled(p => ({ ...p, [dealerId]: commissions }));
-      setPayoutHistory(p => ({ ...p, [dealerId]: payouts }));
-    } catch (err) {
-      console.error("Failed to load dealer financials:", err);
-    } finally {
-      setLoadingDealer(null);
-    }
-  }
-
   function toggleExpand(dealerId) {
-    if (expanded === dealerId) {
-      setExpanded(null);
-      return;
-    }
-    setExpanded(dealerId);
-    if (!unsettled[dealerId]) loadDealerFinancials(dealerId);
+    setExpanded(expanded === dealerId ? null : dealerId);
   }
 
   // ── Save commission rate ──────────────────────────────────────────────────
@@ -309,22 +349,24 @@ export default function DealerCommission({ dealers = [], bookings = [], onClose 
     }
     setSavingRate(true);
     try {
-      await updateDoc(doc(db, "dealers", dealer.id), {
+      // The commission rate is a private dealer detail: it is saved in dealers/{id}/private/profile (admin and that dealer only).
+      await setDoc(doc(db, "dealers", dealer.id, "private", "profile"), {
         commissionRate: pct / 100,
         commissionUpdatedAt: Timestamp.now(),
         commissionUpdatedBy: user?.email || "admin",
-      });
+      }, { merge: true });
 
       await addDoc(collection(db, "admin_audit_logs"), {
         action: "commission_rate_updated",
         dealerId: dealer.id,
         dealerName: dealer.businessName,
-        oldRate: dealer.commissionRate ?? PAYMENT_CONFIG.DEFAULT_COMMISSION_RATE,
+        oldRate: ratePatch[dealer.id] ?? dealer.commissionRate ?? PAYMENT_CONFIG.DEFAULT_COMMISSION_RATE,
         newRate: pct / 100,
         updatedBy: user?.email,
         createdAt: Timestamp.now(),
       });
 
+      setRatePatch((p) => ({ ...p, [dealer.id]: pct / 100 }));
       setEditingRate(null);
       setRateInput("");
     } catch (err) {
@@ -335,40 +377,19 @@ export default function DealerCommission({ dealers = [], bookings = [], onClose 
     }
   }
 
-  // ── Process payout ────────────────────────────────────────────────────────
-  async function handleCreatePayout() {
-    if (!payoutModal) return;
-    const commissions = unsettled[payoutModal.dealer.id] || [];
-    if (commissions.length === 0) return;
-
-    const totalAmount = commissions.reduce((s, c) => s + (c.dealerEarning || 0), 0);
-
-    setProcessingPayout(true);
+  // Record a commission received OUTSIDE Razorpay (cash / bank transfer / booking that cannot be paid online)
+  async function handleRecordReceived(ids) {
+    if (!receiveModal || !ids || ids.length === 0) return;
+    setProcessingReceive(true);
+    setReceiveError("");
     try {
-      await createPayoutRecord({
-        dealerId:    payoutModal.dealer.id,
-        dealerEmail: payoutModal.dealer.ownerEmail,
-        dealerName:  payoutModal.dealer.businessName,
-        amount:      totalAmount,
-        commissionIds: commissions.map(c => c.id),
-        method:      payoutForm.method,
-        referenceNumber: payoutForm.referenceNumber,
-        notes:       payoutForm.notes,
-        periodStart: commissions.length
-          ? new Date(Math.min(...commissions.map(c => toDate(c.createdAt)?.getTime() || Date.now())))
-          : new Date(),
-        periodEnd:   new Date(),
-        processedBy: user?.email || "admin",
-      });
-
-      await loadDealerFinancials(payoutModal.dealer.id);
-      setPayoutModal(null);
-      setPayoutForm({ method: "bank_transfer", referenceNumber: "", notes: "" });
+      await callFunction("recordCommissionReceived", { commissionIds: ids, method: receiveForm.method, reference: receiveForm.referenceNumber, note: receiveForm.notes });
+      setReceiveModal(null);
+      setReceiveForm({ method: "bank_transfer", referenceNumber: "", notes: "" });
     } catch (err) {
-      console.error(err);
-      alert("Failed to process payout.");
+      setReceiveError(errorText(err));
     } finally {
-      setProcessingPayout(false);
+      setProcessingReceive(false);
     }
   }
 
@@ -787,16 +808,17 @@ export default function DealerCommission({ dealers = [], bookings = [], onClose 
       <div className="dc-bg-glow-a" />
       <div className="dc-bg-glow-b" />
 
-      {/* ── Payout modal ── */}
-      {payoutModal && (
-        <PayoutModal
-          dealer={payoutModal.dealer}
-          commissions={unsettled[payoutModal.dealer.id] || []}
-          form={payoutForm}
-          setForm={setPayoutForm}
-          onConfirm={handleCreatePayout}
-          onClose={() => setPayoutModal(null)}
-          processing={processingPayout}
+      {/* Record payment received */}
+      {receiveModal && (
+        <ReceiveModal
+          dealer={receiveModal.dealer}
+          entries={receiveModal.entries}
+          form={receiveForm}
+          setForm={setReceiveForm}
+          onConfirm={handleRecordReceived}
+          onClose={() => { setReceiveModal(null); setReceiveError(""); }}
+          processing={processingReceive}
+          error={receiveError}
         />
       )}
 
@@ -826,7 +848,7 @@ export default function DealerCommission({ dealers = [], bookings = [], onClose 
           </div>
           <div className="dc-header-text" style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
             <h2 className="dc-header-title" style={{ margin: 0, color: "#fff", fontSize: "18px", fontWeight: "800", letterSpacing: "-0.3px" }}>
-              Dealer Commission & Payouts
+              Dealer Commission
             </h2>
             <span className="dc-header-badge" style={{
               fontSize: "10px",
@@ -841,6 +863,39 @@ export default function DealerCommission({ dealers = [], bookings = [], onClose 
             }}>
               {approvedDealers.length} DEALERS
             </span>
+            <button
+              type="button"
+              onClick={() => runRepair(true)}
+              disabled={repair.busy}
+              title="Checks old bookings and corrects their payout entries. Nothing is deleted."
+              style={{
+                fontSize: "11px", fontWeight: "700", color: "#fcd34d",
+                background: "rgba(245,158,11,0.1)", border: "1px solid rgba(245,158,11,0.3)",
+                padding: "4px 12px", borderRadius: "8px",
+                cursor: repair.busy ? "default" : "pointer",
+              }}
+            >
+              {repair.busy ? "Working..." : "Fix old payouts"}
+            </button>
+            {repair.msg && (
+              <span style={{ flexBasis: "100%", fontSize: "12px", color: "rgba(255,255,255,0.75)", lineHeight: 1.6 }}>
+                {repair.msg}
+                {repair.canApply && (
+                  <>
+                    {" "}
+                    <button type="button" onClick={() => runRepair(false)} disabled={repair.busy}
+                      style={{ marginLeft: "6px", padding: "3px 10px", borderRadius: "6px", border: "none", background: "#22c55e", color: "#052e16", fontWeight: "800", fontSize: "11px", cursor: "pointer" }}>
+                      Apply fix
+                    </button>
+                    <button type="button" onClick={() => setRepair({ busy: false, msg: "", canApply: false })}
+                      style={{ marginLeft: "6px", padding: "3px 10px", borderRadius: "6px", border: "1px solid rgba(255,255,255,0.2)", background: "none", color: "#fff", fontSize: "11px", cursor: "pointer" }}>
+                      Cancel
+                    </button>
+                  </>
+                )}
+              </span>
+            )}
+            <CommissionStatementTool mode="admin" entries={commissions} dealers={dealers} />
           </div>
         </div>
         <button
@@ -918,7 +973,7 @@ export default function DealerCommission({ dealers = [], bookings = [], onClose 
                   background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.18)",
                   display: "flex", alignItems: "center", justifyContent: "center", fontSize: "16px", fontWeight: "700"
                 }}>
-                  ₹
+                  {symbol}
                 </div>
                 <div style={{ overflow: "hidden" }}>
                   <p className="dc-sh-title" style={{ margin: "0 0 2px", fontWeight: "800", fontSize: "15px", letterSpacing: "-0.3px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Commission Ledger</p>
@@ -935,7 +990,7 @@ export default function DealerCommission({ dealers = [], bookings = [], onClose 
                   Active
                 </span>
                 <span style={{ fontSize: "14px", opacity: 0.9, fontWeight: "700" }}>
-                  {fmt(summary.totalGross)}
+                  {money(summary.totalGross, { compact: true })}
                 </span>
               </div>
             </div>
@@ -985,7 +1040,7 @@ export default function DealerCommission({ dealers = [], bookings = [], onClose 
                 }}>
                   {[
                     { id: "all", label: "All Dealers", icon: <Icons.Dollar /> },
-                    { id: "pending", label: "Pending Payouts", icon: <Icons.Clock /> },
+                    { id: "pending", label: "Commission Due", icon: <Icons.Clock /> },
                     { id: "settled", label: "Settled", icon: <Icons.CheckCircle /> },
                   ].map(({ id, label, icon }) => (
                     <button
@@ -1051,7 +1106,7 @@ export default function DealerCommission({ dealers = [], bookings = [], onClose 
                 <p style={{ margin: 0, fontSize: "9px", fontWeight: "700", letterSpacing: "1.5px", color: "#4ade80" }}>COMMISSION SUMMARY</p>
               </div>
               <p style={{ margin: 0, fontSize: "11px", color: "rgba(255,255,255,0.42)", lineHeight: "1.5" }}>
-                Avg Rate: {(summary.avgRate * 100).toFixed(1)}% • Total Fees: {fmt(summary.totalPlatformFee)}
+                Avg Rate: {(summary.avgRate * 100).toFixed(1)}% • Total Fees: {money(summary.totalPlatformFee, { compact: true })}
               </p>
             </div>
           </div>
@@ -1085,11 +1140,27 @@ export default function DealerCommission({ dealers = [], bookings = [], onClose 
                 Dealer Commission Ledger
               </h2>
               <p style={{ margin: 0, color: "rgba(255,255,255,0.42)", fontSize: "12px" }}>
-                {filtered.length} dealers • Total earnings: {fmt(summary.totalDealerEarning)}
+                {filtered.length} dealers • Total earnings: {money(summary.totalDealerEarning, { compact: true })} {" "}
+                <span style={{ color: "rgba(255,255,255,0.3)" }}>({({ all: "All time", "30": "Last 30 days", month: "This month", year: "This year" })[period]})</span>
               </p>
             </div>
 
             <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+              <select
+                value={period}
+                onChange={(e) => setPeriod(e.target.value)}
+                title="Period for the revenue and fee numbers"
+                style={{
+                  fontSize: "10px", color: "#4ade80", fontWeight: "700", letterSpacing: "0.5px",
+                  background: "rgba(34,197,94,0.08)", padding: "4px 8px", borderRadius: "8px",
+                  border: "1px solid rgba(34,197,94,0.12)", fontFamily: "Quicksand, sans-serif", cursor: "pointer", outline: "none",
+                }}
+              >
+                <option value="all" style={{ background: "#0b1410" }}>All time</option>
+                <option value="30" style={{ background: "#0b1410" }}>Last 30 days</option>
+                <option value="month" style={{ background: "#0b1410" }}>This month</option>
+                <option value="year" style={{ background: "#0b1410" }}>This year</option>
+              </select>
               <span className="dc-total-pill" style={{
                 fontSize: "10px", color: "#4ade80",
                 fontWeight: "700", letterSpacing: "1px",
@@ -1110,9 +1181,9 @@ export default function DealerCommission({ dealers = [], bookings = [], onClose 
             flexShrink: 0
           }}>
             {[
-              { icon: <Icons.Dollar />, label: "GROSS REVENUE", value: fmt(animGross), color: "#38bdf8" },
-              { icon: <Icons.Bank />, label: "PLATFORM FEE", value: fmt(animFee), color: "#c084fc" },
-              { icon: <Icons.Handshake />, label: "DEALER EARNINGS", value: fmt(animEarnings), color: "#4ade80" },
+              { icon: <Icons.Dollar />, label: "GROSS REVENUE", value: money(animGross, { compact: true }), color: "#38bdf8" },
+              { icon: <Icons.Bank />, label: "PLATFORM FEE", value: money(animFee, { compact: true }), color: "#c084fc" },
+              { icon: <Icons.Handshake />, label: "DEALER EARNINGS", value: money(animEarnings, { compact: true }), color: "#4ade80" },
               { icon: <Icons.Chart />, label: "AVG RATE", value: `${animRate.toFixed(1)}%`, color: "#fbbf24" },
             ].map(({ icon, label, value, color }, i) => (
               <div key={label} className="dc-summary-card" style={{ 
@@ -1147,10 +1218,12 @@ export default function DealerCommission({ dealers = [], bookings = [], onClose 
               {filtered.map(({ dealer, rate, bookingCount, gross, platformFee, dealerEarning }, idx) => {
                 const isExpanded = expanded === dealer.id;
                 const isEditing  = editingRate === dealer.id;
-                const isLoading  = loadingDealer === dealer.id;
+                const isLoading  = false;
                 const dealerCommissions = unsettled[dealer.id] || [];
-                const dealerPayouts     = payoutHistory[dealer.id] || [];
-                const totalOwed   = dealerCommissions.reduce((s, c) => s + (c.dealerEarning || 0), 0);
+                const dealerPayouts     = paidEntries[dealer.id] || [];
+                const totalOwed   = dealerCommissions.length; // number of unpaid commissions
+                const dueInr      = dealerCommissions.reduce((t, c) => t + (typeof inrOf(c) === "number" ? inrOf(c) : 0), 0);
+                const dueNoInr    = dealerCommissions.filter((c) => typeof inrOf(c) !== "number").length;
 
                 return (
                   <div key={dealer.id} className="dc-card" style={{
@@ -1258,15 +1331,15 @@ export default function DealerCommission({ dealers = [], bookings = [], onClose 
                       {/* Quick KPIs */}
                       <div className="dc-quick-kpis" style={{ display: "flex", gap: "14px", flexShrink: 0 }}>
                         <div className="dc-quick-kpi" style={{ textAlign: "center" }}>
-                          <p className="dc-quick-kpi-val" style={{ margin: 0, color: "#38bdf8", fontWeight: "800", fontSize: "12px" }}>{fmt(gross)}</p>
+                          <p className="dc-quick-kpi-val" style={{ margin: 0, color: "#38bdf8", fontWeight: "800", fontSize: "12px" }}>{money(gross, { compact: true })}</p>
                           <p className="dc-quick-kpi-label" style={{ margin: 0, color: "rgba(255,255,255,0.3)", fontSize: "7px", fontWeight: "700", letterSpacing: "0.5px" }}>GROSS</p>
                         </div>
                         <div className="dc-quick-kpi" style={{ textAlign: "center" }}>
-                          <p className="dc-quick-kpi-val" style={{ margin: 0, color: "#c084fc", fontWeight: "800", fontSize: "12px" }}>{fmt(platformFee)}</p>
+                          <p className="dc-quick-kpi-val" style={{ margin: 0, color: "#c084fc", fontWeight: "800", fontSize: "12px" }}>{money(platformFee, { compact: true })}</p>
                           <p className="dc-quick-kpi-label" style={{ margin: 0, color: "rgba(255,255,255,0.3)", fontSize: "7px", fontWeight: "700", letterSpacing: "0.5px" }}>PLATFORM</p>
                         </div>
                         <div className="dc-quick-kpi gross" style={{ textAlign: "right", minWidth: "55px" }}>
-                          <p className="dc-quick-kpi-val" style={{ margin: 0, color: "#4ade80", fontWeight: "800", fontSize: "13px" }}>{fmt(dealerEarning)}</p>
+                          <p className="dc-quick-kpi-val" style={{ margin: 0, color: "#4ade80", fontWeight: "800", fontSize: "13px" }}>{money(dealerEarning, { compact: true })}</p>
                           <p className="dc-quick-kpi-label" style={{ margin: 0, color: "rgba(255,255,255,0.3)", fontSize: "7px", fontWeight: "700", letterSpacing: "0.5px" }}>EARNINGS</p>
                         </div>
                       </div>
@@ -1284,7 +1357,7 @@ export default function DealerCommission({ dealers = [], bookings = [], onClose 
                         ) : (
                           <div style={{ paddingTop: "16px", display: "flex", flexDirection: "column", gap: "14px" }}>
 
-                            {/* Pending payout */}
+                            {/* Commission due */}
                             <div style={{
                               padding: "14px 16px", borderRadius: "12px",
                               background: totalOwed > 0 ? "rgba(245,158,11,0.07)" : "rgba(34,197,94,0.07)",
@@ -1294,15 +1367,15 @@ export default function DealerCommission({ dealers = [], bookings = [], onClose 
                               <div>
                                 <p style={{ margin: "0 0 3px", color: totalOwed > 0 ? "#fbbf24" : "#4ade80", fontWeight: "800", fontSize: "13px", display: "flex", alignItems: "center", gap: "6px" }}>
                                   {totalOwed > 0 ? <Icons.Clock /> : <Icons.CheckCircle />}
-                                  {totalOwed > 0 ? `${fmt(totalOwed)} pending payout` : "All settled"}
+                                  {totalOwed > 0 ? `${rupees(dueInr)} commission due${dueNoInr ? ` (+${dueNoInr} not in rupees)` : ""}` : "All commissions paid"}
                                 </p>
                                 <p style={{ margin: 0, color: "rgba(255,255,255,0.4)", fontSize: "10px" }}>
-                                  {dealerCommissions.length} unsettled commission{dealerCommissions.length !== 1 ? "s" : ""}
+                                  {dealerCommissions.length} unpaid commission{dealerCommissions.length !== 1 ? "s" : ""}. The dealer pays with the Pay commission button.
                                 </p>
                               </div>
                               {totalOwed > 0 && (
                                 <button
-                                  onClick={() => setPayoutModal({ dealer })}
+                                  onClick={() => { setReceiveError(""); setReceiveModal({ dealer, entries: dealerCommissions }); }}
                                   className="dc-payout-btn"
                                   style={{
                                     padding: "7px 14px", borderRadius: "8px", border: "1px solid transparent",
@@ -1312,41 +1385,72 @@ export default function DealerCommission({ dealers = [], bookings = [], onClose 
                                   }}
                                 >
                                   <Icons.Payout />
-                                  Record Payout
+                                  Record payment received
                                 </button>
                               )}
                             </div>
 
-                            {/* Payout history */}
+                            {/* Unpaid commissions */}
+                            {dealerCommissions.length > 0 && (
+                              <div>
+                                <p style={{ margin: "0 0 8px", color: "rgba(255,255,255,0.5)", fontSize: "10px", fontWeight: "800", textTransform: "uppercase", letterSpacing: "0.06em" }}>
+                                  Unpaid Commissions ({dealerCommissions.length})
+                                </p>
+                                <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
+                                  {dealerCommissions.map(c => {
+                                    const late = isOverdue(c);
+                                    const tag = tagFor(c, money(c.settlementAmount, { decimals: 2, fixed: true }));
+                                    return (
+                                      <div key={c.id} className="dc-payout-history-row" style={{
+                                        display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap",
+                                        padding: "8px 12px", borderRadius: "8px",
+                                        background: "rgba(255,255,255,0.02)", border: `1px solid ${late ? "rgba(239,68,68,0.3)" : "rgba(255,255,255,0.06)"}`,
+                                      }}>
+                                        <div>
+                                          <p style={{ margin: 0, color: "#fff", fontSize: "11px", fontWeight: "700" }}>{c.bookingId}</p>
+                                          <p style={{ margin: "2px 0 0", color: late ? "#f87171" : "rgba(255,255,255,0.35)", fontSize: "10px" }}>{c.commissionNumber || ""}{late && tag ? ` · overdue ${tag.label.split("·").pop().trim()}` : ""}</p>
+                                        </div>
+                                        <p style={{ margin: 0, color: late ? "#f87171" : "#fbbf24", fontWeight: "800", fontSize: "13px" }}>{amountText(c, money(c.settlementAmount, { decimals: 2, fixed: true }))}</p>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Commission received */}
                             <div>
                               <p style={{ margin: "0 0 8px", color: "rgba(255,255,255,0.5)", fontSize: "10px", fontWeight: "800", textTransform: "uppercase", letterSpacing: "0.06em" }}>
-                                Payout History ({dealerPayouts.length})
+                                Commission Received ({dealerPayouts.length})
                               </p>
                               {dealerPayouts.length === 0 ? (
-                                <p style={{ color: "rgba(255,255,255,0.3)", fontSize: "11px" }}>No payouts recorded yet.</p>
+                                <p style={{ color: "rgba(255,255,255,0.3)", fontSize: "11px" }}>No commission received yet.</p>
                               ) : (
                                 <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
-                                  {dealerPayouts.map(p => {
-                                    const methodMeta = PAYOUT_METHODS.find(m => m.id === p.method);
+                                  {dealerPayouts.map(c => {
+                                    const st = c.settlement || {};
+                                    const methodMeta = PAYOUT_METHODS.find(m => m.id === st.method);
                                     const MethodIcon = methodMeta?.Icon;
+                                    const when = toDate(c.settledAt || st.paidAt);
                                     return (
-                                      <div key={p.id} className="dc-payout-history-row" style={{
-                                        display: "flex", justifyContent: "space-between", alignItems: "center",
+                                      <div key={c.id} className="dc-payout-history-row" style={{
+                                        display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap",
                                         padding: "8px 12px", borderRadius: "8px",
                                         background: "rgba(255,255,255,0.02)", border: "1px solid rgba(255,255,255,0.06)",
                                       }}>
                                         <div>
                                           <p style={{ margin: 0, color: "#fff", fontSize: "11px", fontWeight: "700", display: "flex", alignItems: "center", gap: "6px" }}>
                                             <span style={{ color: "#4ade80", display: "flex" }}>{MethodIcon && <MethodIcon />}</span>
-                                            {methodMeta?.label || p.method}
-                                            {p.referenceNumber && <span style={{ color: "rgba(255,255,255,0.35)", fontWeight: "400" }}>· {p.referenceNumber}</span>}
+                                            {st.method === "razorpay" ? "Razorpay" : `${methodMeta?.label || st.method || "Recorded"} (recorded)`}
+                                            {st.reference && <span style={{ color: "rgba(255,255,255,0.35)", fontWeight: "400" }}> · {st.reference}</span>}
                                           </p>
                                           <p style={{ margin: "2px 0 0", color: "rgba(255,255,255,0.35)", fontSize: "10px" }}>
-                                            {toDate(p.paidAt)?.toLocaleDateString("en-IN", { day:"numeric", month:"short", year:"numeric" }) ?? "—"}
-                                            {p.notes && ` · ${p.notes}`}
+                                            {c.bookingId} · {c.commissionNumber || ""}
+                                            {when ? ` · ${when.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })} IST` : ""}
+                                            {st.note ? ` · ${st.note}` : ""}
                                           </p>
                                         </div>
-                                        <p style={{ margin: 0, color: "#4ade80", fontWeight: "800", fontSize: "13px" }}>{fmt(p.amount)}</p>
+                                        <p style={{ margin: 0, color: "#4ade80", fontWeight: "800", fontSize: "13px" }}>{amountText(c, money(c.settlementAmount, { decimals: 2, fixed: true }))}</p>
                                       </div>
                                     );
                                   })}
@@ -1378,17 +1482,23 @@ export default function DealerCommission({ dealers = [], bookings = [], onClose 
         <p style={{ margin: 0, color: "rgba(255,255,255,0.42)", fontSize: "10px", lineHeight: "1.5", display: "flex", alignItems: "center", gap: "7px" }}>
           <span style={{ color: "#4ade80", display: "flex", flexShrink: 0 }}><Icons.Bulb /></span>
           Commission rates apply to all future bookings. Click any rate to edit it (range: {PAYMENT_CONFIG.MIN_COMMISSION_RATE*100}%–{PAYMENT_CONFIG.MAX_COMMISSION_RATE*100}%).
-          Pending payouts reflect commission records from the payment ledger.
+          Commission due and received update live. Dealers pay QuickWheels with Razorpay; use "Record payment received" for cash or bank transfers.
         </p>
       </div>
     </div>
   );
 }
 
-// ── Payout Modal ───────────────────────────────────────────────────────────────
+// -- Record payment received modal (same look as the old payout modal) ----------
+const RECEIVE_METHODS = PAYOUT_METHODS.filter((m) => ["bank_transfer", "upi", "cash"].includes(m.id));
 
-function PayoutModal({ dealer, commissions, form, setForm, onConfirm, onClose, processing }) {
-  const totalAmount = commissions.reduce((s, c) => s + (c.dealerEarning || 0), 0);
+function ReceiveModal({ dealer, entries, form, setForm, onConfirm, onClose, processing, error }) {
+  const { money } = useMoney();
+  const [picked, setPicked] = useState(() => Object.fromEntries(entries.map((c) => [c.id, true])));
+  const chosen = entries.filter((c) => picked[c.id]);
+  const ids = chosen.map((c) => c.id);
+  const inrTotal = chosen.reduce((t, c) => t + (typeof inrOf(c) === "number" ? inrOf(c) : 0), 0);
+  const noInr = chosen.filter((c) => typeof inrOf(c) !== "number").length;
 
   const inp = {
     width: "100%", boxSizing: "border-box",
@@ -1404,6 +1514,8 @@ function PayoutModal({ dealer, commissions, form, setForm, onConfirm, onClose, p
     color: "rgba(255,255,255,0.5)", fontSize: "10px",
     fontWeight: "700", letterSpacing: "0.06em", textTransform: "uppercase",
   };
+  const focus = (e) => { e.target.style.borderColor = "rgba(74,222,128,0.45)"; e.target.style.boxShadow = "0 0 0 3px rgba(74,222,128,0.1)"; };
+  const blur = (e) => { e.target.style.borderColor = "rgba(255,255,255,0.1)"; e.target.style.boxShadow = "none"; };
 
   return (
     <div
@@ -1418,7 +1530,7 @@ function PayoutModal({ dealer, commissions, form, setForm, onConfirm, onClose, p
       <div
         className="dc-modal-box"
         style={{
-          width: "100%", maxWidth: "440px",
+          width: "100%", maxWidth: "440px", maxHeight: "92vh", overflowY: "auto",
           background: "rgba(7,15,11,0.92)",
           backdropFilter: "blur(20px)",
           WebkitBackdropFilter: "blur(20px)",
@@ -1429,11 +1541,10 @@ function PayoutModal({ dealer, commissions, form, setForm, onConfirm, onClose, p
         }}
         onClick={e => e.stopPropagation()}
       >
-
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
           <h3 style={{ margin: 0, color: "#fff", fontSize: "17px", fontWeight: "800", display: "flex", alignItems: "center", gap: "8px" }}>
             <span style={{ color: "#4ade80", display: "flex" }}><Icons.Payout /></span>
-            Record Payout
+            Record Payment Received
           </h3>
           <button
             onClick={onClose}
@@ -1448,29 +1559,40 @@ function PayoutModal({ dealer, commissions, form, setForm, onConfirm, onClose, p
           </button>
         </div>
         <p style={{ margin: "0 0 16px", color: "rgba(255,255,255,0.42)", fontSize: "12px" }}>
-          {dealer.businessName} · {commissions.length} commission{commissions.length !== 1 ? "s" : ""}
+          {dealer.businessName} · {ids.length} of {entries.length} commission{entries.length !== 1 ? "s" : ""} selected
         </p>
 
         <div style={{
-          padding: "14px", borderRadius: "12px", marginBottom: "16px",
+          padding: "14px", borderRadius: "12px", marginBottom: "14px",
           background: "rgba(34,197,94,0.09)", border: "1px solid rgba(34,197,94,0.28)",
           textAlign: "center", position: "relative", overflow: "hidden",
         }}>
-          <p style={{ margin: "0 0 2px", color: "rgba(255,255,255,0.42)", fontSize: "10px", fontWeight: "700", letterSpacing: "0.06em" }}>PAYOUT AMOUNT</p>
-          <p style={{ margin: 0, color: "#4ade80", fontSize: "26px", fontWeight: "800", textShadow: "0 0 24px rgba(74,222,128,0.35)" }}>{fmt(totalAmount)}</p>
+          <p style={{ margin: "0 0 2px", color: "rgba(255,255,255,0.42)", fontSize: "10px", fontWeight: "700", letterSpacing: "0.06em" }}>COMMISSION RECEIVED</p>
+          <p style={{ margin: 0, color: "#4ade80", fontSize: "26px", fontWeight: "800", textShadow: "0 0 24px rgba(74,222,128,0.35)" }}>{rupees(inrTotal)}</p>
+          {noInr > 0 && <p style={{ margin: "4px 0 0", color: "rgba(255,255,255,0.4)", fontSize: "10px" }}>+ {noInr} booking(s) not in rupees</p>}
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: "5px", marginBottom: "14px" }}>
+          {entries.map((c) => (
+            <label key={c.id} style={{ display: "flex", alignItems: "center", gap: "8px", padding: "7px 10px", borderRadius: "8px", background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.06)", cursor: "pointer" }}>
+              <input type="checkbox" checked={!!picked[c.id]} onChange={(e) => setPicked((p) => ({ ...p, [c.id]: e.target.checked }))} />
+              <span style={{ flex: 1, color: "#fff", fontSize: "11px", fontWeight: "700" }}>{c.bookingId}</span>
+              <span style={{ color: "#fbbf24", fontSize: "11px", fontWeight: "800" }}>{amountText(c, money(c.settlementAmount, { decimals: 2, fixed: true }))}</span>
+            </label>
+          ))}
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
           <div>
             <label style={label}>Payment Method</label>
             <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-              {PAYOUT_METHODS.map(m => (
+              {RECEIVE_METHODS.map(m => (
                 <button
                   key={m.id}
                   onClick={() => setForm(p => ({ ...p, method: m.id }))}
                   className="dc-method-btn"
                   style={{
-                    flex: "1 1 45%", padding: "8px 10px", borderRadius: "8px", cursor: "pointer",
+                    flex: "1 1 28%", padding: "8px 10px", borderRadius: "8px", cursor: "pointer",
                     fontFamily: "Quicksand, sans-serif", fontWeight: "700", fontSize: "11px",
                     background: form.method === m.id ? "rgba(34,197,94,0.16)" : "rgba(255,255,255,0.04)",
                     border: form.method === m.id ? "1px solid rgba(34,197,94,0.45)" : "1px solid rgba(255,255,255,0.08)",
@@ -1484,28 +1606,15 @@ function PayoutModal({ dealer, commissions, form, setForm, onConfirm, onClose, p
           </div>
 
           <div>
-            <label style={label}>Reference Number <span style={{ color: "rgba(255,255,255,0.28)" }}>(UTR / transaction ID)</span></label>
-            <input
-              style={inp}
-              placeholder="e.g. UTR123456789"
-              value={form.referenceNumber}
-              onChange={e => setForm(p => ({ ...p, referenceNumber: e.target.value }))}
-              onFocus={e => { e.target.style.borderColor = "rgba(74,222,128,0.45)"; e.target.style.boxShadow = "0 0 0 3px rgba(74,222,128,0.1)"; }}
-              onBlur={e => { e.target.style.borderColor = "rgba(255,255,255,0.1)"; e.target.style.boxShadow = "none"; }}
-            />
+            <label style={label}>Reference <span style={{ color: "rgba(255,255,255,0.28)" }}>(UTR, or e.g. cash 12 Nov)</span></label>
+            <input style={inp} maxLength={40} placeholder="e.g. NEFT 884411" value={form.referenceNumber}
+              onChange={e => setForm(p => ({ ...p, referenceNumber: e.target.value }))} onFocus={focus} onBlur={blur} />
           </div>
 
           <div>
             <label style={label}>Notes <span style={{ color: "rgba(255,255,255,0.28)" }}>(optional)</span></label>
-            <textarea
-              rows={2}
-              style={{ ...inp, resize: "vertical" }}
-              placeholder="Any additional notes..."
-              value={form.notes}
-              onChange={e => setForm(p => ({ ...p, notes: e.target.value }))}
-              onFocus={e => { e.target.style.borderColor = "rgba(74,222,128,0.45)"; e.target.style.boxShadow = "0 0 0 3px rgba(74,222,128,0.1)"; }}
-              onBlur={e => { e.target.style.borderColor = "rgba(255,255,255,0.1)"; e.target.style.boxShadow = "none"; }}
-            />
+            <textarea rows={2} maxLength={200} style={{ ...inp, resize: "vertical" }} placeholder="Any additional notes..." value={form.notes}
+              onChange={e => setForm(p => ({ ...p, notes: e.target.value }))} onFocus={focus} onBlur={blur} />
           </div>
         </div>
 
@@ -1516,25 +1625,27 @@ function PayoutModal({ dealer, commissions, form, setForm, onConfirm, onClose, p
         }}>
           <span style={{ color: "#fbbf24", flexShrink: 0, marginTop: "1px" }}><Icons.Warning /></span>
           <p style={{ margin: 0, color: "rgba(255,255,255,0.48)", fontSize: "10px", lineHeight: "1.4" }}>
-            Records that <strong style={{ color: "#fbbf24" }}>{fmt(totalAmount)}</strong> was paid to {dealer.businessName}.
-            Complete the actual transfer separately before confirming.
+            Use this only when {dealer.businessName} paid you by cash or bank transfer, or for a booking that cannot be paid online.
+            Payments made with the Razorpay button are recorded automatically. The dealer is told.
           </p>
         </div>
 
+        {error && <p style={{ margin: "10px 0 0", color: "#fca5a5", fontSize: "11px" }}>{error}</p>}
+
         <div style={{ display: "flex", gap: "10px", marginTop: "18px" }}>
           <button
-            onClick={onConfirm}
-            disabled={processing}
+            onClick={() => onConfirm(ids)}
+            disabled={processing || ids.length === 0}
             className="dc-payout-btn"
             style={{
               flex: 1, padding: "10px", borderRadius: "10px", border: "none",
               background: "linear-gradient(135deg,#065f46,#22c55e)",
-              color: "#fff", cursor: processing ? "not-allowed" : "pointer",
+              color: "#fff", cursor: processing || ids.length === 0 ? "not-allowed" : "pointer",
               fontFamily: "Quicksand, sans-serif", fontWeight: "800", fontSize: "13px",
-              opacity: processing ? 0.7 : 1,
+              opacity: processing || ids.length === 0 ? 0.7 : 1,
             }}
           >
-            {processing ? "Processing…" : `Confirm Payout`}
+            {processing ? "Processing..." : "Confirm Received"}
           </button>
           <button
             onClick={onClose}

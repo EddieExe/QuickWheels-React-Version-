@@ -12,8 +12,9 @@
  * - Falls back gracefully if Places API quota hit
  */
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { API_KEYS } from "../utils/apiConfig";
+import { getFunctions, httpsCallable } from "firebase/functions";
 
 // ── Placeholder images by type ─────────────────────────────
 const TYPE_IMAGES = {
@@ -138,7 +139,7 @@ function cacheGet(city) {
     // Cache valid for 1 hour
     if (Date.now() - ts < 3600000) return data;
     sessionStorage.removeItem(CACHE_PREFIX + city.toLowerCase());
-  } catch (_) {}
+  } catch { /* sessionStorage unavailable/corrupt — treat as cache miss */ }
   return null;
 }
 
@@ -148,7 +149,7 @@ function cacheSet(city, data) {
       CACHE_PREFIX + city.toLowerCase(),
       JSON.stringify({ data, ts: Date.now() }),
     );
-  } catch (_) {}
+  } catch { /* sessionStorage unavailable/full — non-fatal, just skip caching */ }
 }
 
 // ── Places API (New) — Text Search endpoint ───────────────────
@@ -205,52 +206,31 @@ async function generateAttractionContext(cityName, attractionNames) {
   try {
     const cached = sessionStorage.getItem(cacheKey);
     if (cached) return JSON.parse(cached);
-  } catch (_) {}
+  } catch { /* sessionStorage unavailable/corrupt — treat as cache miss */ }
 
   try {
-    const prompt = `You are a travel expert for India. For the city "${cityName}", provide rich travel context for these attractions: ${attractionNames.join(", ")}.
-
-Return ONLY a valid JSON object (no markdown, no backticks) in this exact shape:
-{
-  "cityHighlight": "One compelling sentence about why ${cityName} is worth visiting",
-  "bestTime": "Best months to visit ${cityName}",
-  "mustTryFood": ["dish1", "dish2", "dish3"],
-  "attractions": {
-    "ATTRACTION_NAME": {
-      "speciality": "What makes it unique in one sentence",
-      "tip": "One practical visitor tip",
-      "category": "nature|culture|food|adventure"
-    }
-  }
-}
-
-Use the exact attraction names as keys. Keep every string under 100 characters.`;
-
-    const res = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: "claude-sonnet-4-20250514",
-        max_tokens: 1000,
-        messages: [{ role: "user", content: prompt }],
-      }),
-    });
-
-    const data = await res.json();
-    const text = data?.content?.[0]?.text || "{}";
-    const clean = text.replace(/```json|```/g, "").trim();
-    const parsed = JSON.parse(clean);
+    // This used to build a `prompt` string here and call api.anthropic.com
+    // directly from the browser with no API key attached — which either
+    // silently failed every time, or would have exposed a key to every
+    // visitor if one had been added. Anthropic keys can't be safely used
+    // client-side (unlike the Google Maps key, which is protected by
+    // domain restrictions instead), so this now goes through a Cloud
+    // Function that holds the key server-side.
+    const functions = getFunctions();
+    const generateContext = httpsCallable(functions, "generateAttractionContext");
+    const result = await generateContext({ cityName, attractionNames });
+    const parsed = result.data;
 
     sessionStorage.setItem(cacheKey, JSON.stringify(parsed));
     return parsed;
   } catch (err) {
-    console.warn("[AttractionsNearby] Claude context fetch failed:", err);
+    console.warn("[AttractionsNearby] AI context fetch failed:", err);
     return {};
   }
 }
 
 // ── Main component ─────────────────────────────────────────
-export default function AttractionsNearby({ pickup, dropoff, location }) {
+export default function AttractionsNearby({ pickup, dropoff, location, onRouteSelect }) {
   const [attractions, setAttractions] = useState([]);
   const [aiContext, setAiContext] = useState(null);
   const [cityName, setCityName] = useState("");
@@ -404,7 +384,14 @@ export default function AttractionsNearby({ pickup, dropoff, location }) {
       setAiContext(ctx);
       setLoadingContext(false);
 
-      cacheSet(city, { attractions: formatted, aiContext: ctx });
+      // Only cache when the AI context genuinely came back with data — an
+      // empty {} means generateAttractionContext() failed (see its own
+      // catch block), and caching that would freeze the failure for a full
+      // hour, silently blocking every retry even after the underlying
+      // issue (e.g. a bad Cloud Function secret) gets fixed.
+      if (ctx && Object.keys(ctx).length > 0) {
+        cacheSet(city, { attractions: formatted, aiContext: ctx });
+      }
     } catch (err) {
       console.error("[AttractionsNearby]", err);
       setError("Failed to load attractions: " + err.message);
@@ -414,7 +401,15 @@ export default function AttractionsNearby({ pickup, dropoff, location }) {
   }, []);
 
   useEffect(() => {
-    if (targetLocation) fetchAttractions(targetLocation);
+    if (!targetLocation) return;
+    // fetchAttractions' first lines are setState calls (setLoading(true),
+    // etc.) — calling it directly here would run those synchronously
+    // inside the effect body, which is exactly what
+    // react-hooks/set-state-in-effect warns about (can cascade renders).
+    // Deferring by a tick is the same fix already used in
+    // FuelStationsList.jsx's load effect, for the same reason.
+    const timer = setTimeout(() => fetchAttractions(targetLocation), 0);
+    return () => clearTimeout(timer);
   }, [targetLocation, fetchAttractions]);
 
   // ── Filtered list ────────────────────────────────────────
@@ -618,6 +613,7 @@ export default function AttractionsNearby({ pickup, dropoff, location }) {
                 ctx={ctx}
                 loadingContext={loadingContext}
                 isExpanded={isExpanded}
+                onRouteSelect={onRouteSelect}
                 onToggleExpand={() =>
                   setExpandedId(isExpanded ? null : attr.id)
                 }
@@ -637,6 +633,7 @@ function AttractionCard({
   loadingContext,
   isExpanded,
   onToggleExpand,
+  onRouteSelect,
 }) {
   const [imgError, setImgError] = useState(false);
 
@@ -875,10 +872,9 @@ function AttractionCard({
 
         {/* Action buttons */}
         <div style={{ display: "flex", gap: "6px", marginTop: "4px" }}>
-          <a
-            href={attr.directionsUrl}
-            target="_blank"
-            rel="noopener noreferrer"
+          <button
+            type="button"
+            onClick={() => onRouteSelect?.(attr)}
             style={{
               flex: 1,
               padding: "7px 0",
@@ -889,7 +885,7 @@ function AttractionCard({
               fontSize: "11px",
               fontWeight: "700",
               textAlign: "center",
-              textDecoration: "none",
+              cursor: "pointer",
               fontFamily: "Quicksand, sans-serif",
               display: "flex",
               alignItems: "center",
@@ -898,7 +894,7 @@ function AttractionCard({
             }}
           >
             🧭 Route
-          </a>
+          </button>
 
           <a
             href={attr.mapsUrl}

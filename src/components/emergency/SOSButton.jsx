@@ -1,3 +1,5 @@
+// src/components/emergency/SOSButton.jsx
+
 import { useState, useRef, useEffect } from 'react';
 
 /**

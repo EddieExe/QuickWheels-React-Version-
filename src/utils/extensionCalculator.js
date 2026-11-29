@@ -218,7 +218,11 @@ export function getExtensionOptions(booking) {
 }
 
 // ── Format Currency ─────────────────────────────────────────
-export function formatCurrency(amount, symbol = '₹') {
+// Every amount in this file is canonical USD. Callers convert to the currency they
+// are showing BEFORE formatting (amount * the booking's locked rate, or
+// useMoney().money on the dashboards) and pass that currency's symbol. The default
+// was '₹', which silently labelled dollar figures as rupees.
+export function formatCurrency(amount, symbol = '$') {
   const num = Number(amount);
   if (isNaN(num)) return `${symbol}0`;
   return `${symbol}${Math.round(num).toLocaleString('en-IN')}`;

@@ -15,6 +15,7 @@
  */
 
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import {
   subscribeToNotifications,
@@ -24,11 +25,13 @@ import {
   getDemoNotifications,
   saveDemoNotifications,
 } from '../../utils/notificationService';
+import { customerLinkFor } from '../../utils/notificationLinks';
 import NotificationCard from './NotificationCard';
 import NotificationBell from './NotificationBell';
 
 export default function NotificationCenter() {
   const { user } = useAuth();
+  const navigate = useNavigate();
   const [notifications, setNotifications] = useState([]);
   const [isOpen, setIsOpen] = useState(false);
   const [filter, setFilter] = useState('all'); // 'all' | 'unread'
@@ -107,6 +110,13 @@ export default function NotificationCenter() {
     await deleteNotification(id);
   }, [isDemo, notifications]);
 
+  // ── Open the page a notification is about ────────────────
+  const handleOpen = useCallback((n) => {
+    if (isDemo) return; // the demo notices (signed-out visitors) go nowhere
+    setIsOpen(false);
+    navigate(customerLinkFor(n));
+  }, [isDemo, navigate]);
+
   // ── Filter ───────────────────────────────────────────────
   const filtered =
     filter === 'unread'
@@ -114,6 +124,10 @@ export default function NotificationCenter() {
       : notifications;
 
   // ── Group notifications ──────────────────────────────────
+  // Recomputed every render on purpose — notifications need to shift from
+  // "Earlier Today" to "Older" as real time passes while the panel is
+  // open, not just be permanently anchored to component-mount time.
+  // eslint-disable-next-line react-hooks/purity -- intentional: Date.now() must be re-read each render for the bucketing below
   const now = Date.now();
   const MS_DAY = 86400000;
 
@@ -302,6 +316,7 @@ export default function NotificationCenter() {
                           notification={n}
                           onMarkRead={handleMarkRead}
                           onDelete={handleDelete}
+                          onOpen={handleOpen}
                         />
                       ))}
                     </>
@@ -316,6 +331,7 @@ export default function NotificationCenter() {
                           notification={n}
                           onMarkRead={handleMarkRead}
                           onDelete={handleDelete}
+                          onOpen={handleOpen}
                         />
                       ))}
                     </>
@@ -330,6 +346,7 @@ export default function NotificationCenter() {
                           notification={n}
                           onMarkRead={handleMarkRead}
                           onDelete={handleDelete}
+                          onOpen={handleOpen}
                         />
                       ))}
                     </>
