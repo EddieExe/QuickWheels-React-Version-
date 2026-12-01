@@ -12,7 +12,7 @@ import TripTimeline from "../components/TripTimeline";
 import TollCalculator from "../components/TollCalculator";
 import AttractionsNearby from "../components/AttractionsNearby";
 import LiveNavigation from "../components/LiveNavigation";
-import useDealerRoute from "../hooks/useDealerRoute";
+import useDealerRoute, { PRE_PICKUP_STATUSES } from "../hooks/useDealerRoute";
 import EmergencyHub from "../components/emergency/emergencyHub";
 import AssistanceRequest from "../components/assistance/AssistanceRequest";
 import TripExtensionModal from "../components/TripExtensionModal";
@@ -339,6 +339,9 @@ function TripDashboardInner() {
   // `progress` prop for exactly this — this just wires it up.
   const [tripProgress, setTripProgress] = useState(0);
 
+  // Live turn-by-turn navigation inside the Live Route Map box (on / off).
+  const [navOn, setNavOn] = useState(false);
+
   // ── Mobile view switcher (Live Navigation / Live Route Map / Trip Menu) ──
   // Defaults to "nav" per spec. Desktop (>900px) ignores this entirely —
   // the three-column layout stays untouched, this only drives the
@@ -355,6 +358,7 @@ function TripDashboardInner() {
     const deltaX = e.changedTouches[0].clientX - touchStartXRef.current;
     touchStartXRef.current = null;
 
+    if (navOn) return; // do not flip panels while the map is being dragged during navigation
     const SWIPE_THRESHOLD = 50;
     if (Math.abs(deltaX) < SWIPE_THRESHOLD) return;
 
@@ -364,7 +368,7 @@ function TripDashboardInner() {
     } else if (deltaX > 0 && currentIndex > 0) {
       setMobileView(MOBILE_VIEWS[currentIndex - 1]); // swipe right → previous panel
     }
-  }, [mobileView]);
+  }, [mobileView, navOn]);
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
@@ -505,6 +509,23 @@ function TripDashboardInner() {
     customTarget: routeTarget,
     clearCustom: () => setRouteTarget(null),
   });
+
+  /* ── Live navigation: where does "Start" lead? ──
+     a place picked from search / fuel stations -> that place; before pickup -> the dealer;
+     after pickup -> the trip's destination. null = not possible (no usable address yet). */
+  let navCfg = null;
+  if (dr.effectiveMode === "custom" && dr.routeTarget) navCfg = { target: dr.routeTarget, label: "Navigate" };
+  else if (dr.effectiveMode === "dealer" && dr.routeTarget) navCfg = { target: dr.routeTarget, label: "Head to dealer" };
+  else if (booking && PRE_PICKUP_STATUSES.includes(booking.status)) navCfg = dr.dealerPlace ? { target: dr.dealerPlace, label: "Head to dealer" } : null;
+  else if (booking && booking.dropoff) navCfg = { target: { address: booking.dropoff, name: String(booking.dropoff).split(",")[0] }, label: "Start trip" };
+  const navAvailable = !!navCfg;
+  useEffect(() => {
+    if (!navAvailable && navOn) setNavOn(false);
+  }, [navAvailable, navOn]);
+  const handleNavToggle = (on) => {
+    setNavOn(!!on);
+    if (on) setMobileView("map"); // phone: show the map panel
+  };
 
 
 
@@ -769,6 +790,10 @@ function TripDashboardInner() {
                 originOverride={dr.originOverride}
                 hold={!dr.ready}
                 onProgressChange={setTripProgress}
+                navAvailable={navAvailable}
+                navOn={navOn}
+                navLabel={navCfg ? navCfg.label : ""}
+                onNavToggle={handleNavToggle}
               />
             </ErrorBoundary>
           </div>
@@ -793,6 +818,9 @@ function TripDashboardInner() {
                 originOverride={dr.originOverride}
                 hold={!dr.ready}
                 routeToggle={dr.toggle}
+                navOn={navOn}
+                navConfig={navCfg}
+                onNavToggle={handleNavToggle}
                 onResetRoute={handleResetRoute}
                 progress={tripProgress}
               />
