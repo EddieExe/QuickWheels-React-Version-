@@ -6,6 +6,7 @@ import { DateRangeProvider } from "./context/DateRangeContext";
 import { AuthProvider } from "./context/AuthContext";
 import App from "./App.jsx";
 import "./global.css";
+import "./styles/mobilePerformance.css"; // keep LAST: switches off heavy blur / moving stars on phones
 
 createRoot(document.getElementById("root")).render(
   <StrictMode>

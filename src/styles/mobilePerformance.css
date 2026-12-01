@@ -1,0 +1,27 @@
+/* src/styles/mobilePerformance.css
+   Loaded LAST (see main.jsx), so it wins over every other style file.
+   It only affects phones / tablets / touch screens and people who asked their device for less motion.
+   Laptops and desktops keep the full effect. */
+@media (max-width: 900px), (hover: none) and (pointer: coarse), (prefers-reduced-motion: reduce) {
+
+  /* 1) The blur behind cards is the most expensive effect for a phone's graphics chip:
+        it is redrawn on every frame. A plain see-through colour looks almost the same. */
+  *,
+  *::before,
+  *::after {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  /* 2) Stop the moving / twinkling star and particle layers (they redraw the screen all the time). */
+  .tdb-star-layer,
+  [class*="starfield"],
+  [class*="stars"],
+  [class*="particle"],
+  [class*="twinkle"],
+  [class*="sparkle"] {
+    animation: none !important;
+    will-change: auto !important;
+    transition: none !important;
+  }
+}
