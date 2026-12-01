@@ -58,6 +58,11 @@ export default function LiveNavigation({
   originOverride = null,
   // true = the parent is still working out the route inputs; compute nothing yet.
   hold = false,
+  // Live navigation, owned by TripDashboard (it runs inside the Live Route Map box).
+  navAvailable = false,
+  navOn = false,
+  navLabel = "",
+  onNavToggle = null,
 }) {
   const [, setUserLocation] = useState(null);
   const [directionsData, setDirectionsData] = useState(null);
@@ -772,6 +777,34 @@ export default function LiveNavigation({
               )}
             </button>
           </div>
+
+          {/* Live navigation (turn by turn) opens inside the Live Route Map box: see RouteMap.jsx / NavigationMode.jsx */}
+          {navAvailable && (
+            <button
+              type="button"
+              onClick={() => onNavToggle && onNavToggle(!navOn)}
+              style={{
+                width: "100%",
+                padding: "13px",
+                marginBottom: "14px",
+                borderRadius: "10px",
+                border: "none",
+                background: navOn ? "linear-gradient(135deg, #ef4444, #dc2626)" : "linear-gradient(135deg, #22c55e, #16a34a)",
+                color: "#fff",
+                fontWeight: "700",
+                fontSize: "13px",
+                cursor: "pointer",
+                fontFamily: "Quicksand, sans-serif",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: "8px",
+              }}
+            >
+              <span style={{ display: "inline-flex" }}>{ICONS.compass}</span>
+              {navOn ? "Stop navigation" : navLabel || "Start navigation"}
+            </button>
+          )}
 
           {trackingError && (
             <div

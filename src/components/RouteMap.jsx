@@ -14,6 +14,8 @@ import {
 import { getUserLocation } from "../utils/locationService";
 import { API_KEYS } from "../utils/apiConfig";
 import GoogleMapWrapper from "./GoogleMapWrapper";
+import NavigationMode from "./NavigationMode";
+import { formatDistance, formatDuration } from "../utils/navMath";
 
 /* ─────────────────────────────────────────────────────────────
    Icon set — feather-style inline SVGs (no emoji)
@@ -72,6 +74,11 @@ export default function RouteMap({
   hold = false,
   // { label, title, onClick }: the toggle button (Trip route <-> Route to dealer).
   routeToggle = null,
+  // Live navigation (turn by turn) inside this box. navConfig = { target, label } or null when it
+  // is not possible; navOn / onNavToggle(true|false) are owned by TripDashboard.
+  navOn = false,
+  navConfig = null,
+  onNavToggle = null,
 }) {
   const [userLocation, setUserLocation] = useState(null);
   const [carPosition, setCarPosition] = useState(null);
@@ -81,6 +88,11 @@ export default function RouteMap({
   const [isTracking, setIsTracking] = useState(false);
   const [trackingError, setTrackingError] = useState(null);
   const [mapReady, setMapReady] = useState(false);
+  const [navData, setNavData] = useState(null); // numbers reported by NavigationMode
+  const navApi = useRef(null); // { recenter, toggleMute } from NavigationMode
+  useEffect(() => {
+    if (!navOn) setNavData(null);
+  }, [navOn]);
   // Has the browser answered the "where are you?" question yet (found it OR failed)?
   const [locationReady, setLocationReady] = useState(false);
   // Counts route requests so a slow, OUT-OF-DATE answer can never overwrite a newer route.
@@ -307,6 +319,37 @@ export default function RouteMap({
     );
   }
 
+  // ---- bottom bar: route numbers, or live navigation numbers while navigating ----
+  const nd = navData || {};
+  const navBusy = !nd.phase || nd.phase === "locating" || nd.phase === "routing";
+  const navEta = Number.isFinite(nd.remainingSec) ? new Date(Date.now() + nd.remainingSec * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "--";
+  const infoItems = navOn
+    ? [
+        ["Time left", navBusy || !Number.isFinite(nd.remainingSec) ? "--" : formatDuration(nd.remainingSec)],
+        ["Distance left", navBusy || !Number.isFinite(nd.remaining) ? "--" : formatDistance(nd.remaining)],
+        ["Arrival", navBusy ? "--" : navEta],
+        ["Speed", Number.isFinite(nd.speed) ? `${nd.speed} km/h` : "-- km/h"],
+      ]
+    : [
+        ["Distance", routeInfo.totalDistance],
+        ["ETA", routeInfo.eta],
+        ["Remaining", routeInfo.remainingDistance],
+        ["Progress", `${progress}%`],
+      ];
+  const seg = (active, disabled) => ({
+    padding: "5px 12px", border: "none", fontWeight: 700, fontSize: "11px", fontFamily: "Quicksand, sans-serif", whiteSpace: "nowrap",
+    cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.45 : 1,
+    background: active ? "linear-gradient(135deg, #8b5cf6, #6366f1)" : "transparent", color: active ? "#fff" : "#8b5cf6",
+  });
+  const iconBtn = (tone, disabled) => ({
+    width: "40px", height: "40px", borderRadius: "12px", display: "inline-flex", alignItems: "center", justifyContent: "center", cursor: disabled ? "default" : "pointer",
+    border: `1px solid ${tone === "green" ? "rgba(34,197,94,0.55)" : "rgba(139,92,246,0.4)"}`,
+    background: tone === "green" ? "rgba(34,197,94,0.16)" : "rgba(139,92,246,0.1)",
+    color: tone === "green" ? "#16a34a" : "#8b5cf6", opacity: disabled ? 0.45 : 1, padding: 0,
+  });
+  const svgProps = { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2.2, strokeLinecap: "round", strokeLinejoin: "round" };
+  const navKey = navConfig && navConfig.target ? `${navConfig.target.lat ?? navConfig.target.address}|${navConfig.target.lng ?? ""}` : "none";
+
   return (
     <div className="dashboard-card trip-dashboard-full">
       <div className="dashboard-card-header" style={{ display: "flex", alignItems: "center", gap: "12px", padding: "0px 16px" }}>
@@ -320,6 +363,18 @@ export default function RouteMap({
             alignItems: "center",
           }}
         >
+          <div style={{ display: "inline-flex", borderRadius: "8px", border: "1px solid rgba(139,92,246,0.4)", overflow: "hidden" }}>
+            <button type="button" onClick={() => onNavToggle && onNavToggle(false)} style={seg(!navOn, false)}>Show route</button>
+            <button
+              type="button"
+              disabled={!navConfig || !onNavToggle}
+              title={navConfig ? "Live turn-by-turn navigation with your location" : "Navigation is not available for this booking yet"}
+              onClick={() => onNavToggle && onNavToggle(true)}
+              style={seg(navOn, !navConfig || !onNavToggle)}
+            >
+              {navConfig ? navConfig.label : "Navigation unavailable"}
+            </button>
+          </div>
           <button
             onClick={() => setShowTraffic(!showTraffic)}
             style={{
@@ -413,6 +468,7 @@ export default function RouteMap({
       </div>
 
       <div className="route-map-container">
+        <div style={{ position: "relative" }}>
         {API_KEYS?.GOOGLE_MAPS ? (
           <GoogleMapWrapper>
             <GoogleMap
@@ -509,25 +565,45 @@ export default function RouteMap({
             </p>
           </div>
         )}
+        {navOn && navConfig && (
+          <NavigationMode
+            key={navKey}
+            destination={navConfig.target}
+            onClose={() => onNavToggle && onNavToggle(false)}
+            onData={setNavData}
+            apiRef={navApi}
+          />
+        )}
+        </div>
       </div>
 
       <div className="route-info-overlay">
-        {["Distance", "ETA", "Remaining", "Progress"].map((label) => (
+        {infoItems.map(([label, value]) => (
           <div className="route-info-item" key={label}>
             <div className="label">{label}</div>
-            <div className="value">
-              {label === "Distance" && routeInfo.totalDistance}
-              {label === "ETA" && routeInfo.eta}
-              {label === "Remaining" && routeInfo.remainingDistance}
-              {/* Was routeInfo.progressPercent — that only updated when
-                  THIS component's own "Track" button/GPS watch fired,
-                  independent of LiveNavigation's tracking. Now reads
-                  the same shared value LiveNavigation reports up via
-                  TripDashboard, so both displays always agree. */}
-              {label === "Progress" && `${progress}%`}
-            </div>
+            <div className="value">{value}</div>
           </div>
         ))}
+
+        {navOn && (
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", marginLeft: "4px" }}>
+            <button type="button" onClick={() => navApi.current && navApi.current.toggleMute()} aria-label={nd.muted ? "Turn voice on" : "Turn voice off"} title={nd.muted ? "Voice is off" : "Voice is on"} style={iconBtn("purple", false)}>
+              {nd.muted ? (
+                <svg {...svgProps}><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" /><line x1="22" y1="9" x2="16" y2="15" /><line x1="16" y1="9" x2="22" y2="15" /></svg>
+              ) : (
+                <svg {...svgProps}><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" /><path d="M15.5 8.5a5 5 0 0 1 0 7" /><path d="M19 5a10 10 0 0 1 0 14" /></svg>
+              )}
+            </button>
+            <button type="button" onClick={() => navApi.current && navApi.current.recenter()} disabled={nd.following !== false} aria-label="Re-centre map" title="Re-centre on my location" style={iconBtn("purple", nd.following !== false)}>
+              <svg {...svgProps}><circle cx="12" cy="12" r="3" /><circle cx="12" cy="12" r="8" /><line x1="12" y1="2" x2="12" y2="5" /><line x1="12" y1="19" x2="12" y2="22" /><line x1="2" y1="12" x2="5" y2="12" /><line x1="19" y1="12" x2="22" y2="12" /></svg>
+            </button>
+            {nd.phase === "arrived" && (
+              <button type="button" onClick={() => onNavToggle && onNavToggle(false)} aria-label="Done" title="Done" style={iconBtn("green", false)}>
+                <svg {...svgProps}><polyline points="20 6 9 17 4 12" /></svg>
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
