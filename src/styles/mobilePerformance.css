@@ -4,24 +4,31 @@
    Laptops and desktops keep the full effect. */
 @media (max-width: 900px), (hover: none) and (pointer: coarse), (prefers-reduced-motion: reduce) {
 
-  /* 1) The blur behind cards is the most expensive effect for a phone's graphics chip:
-        it is redrawn on every frame. A plain see-through colour looks almost the same. */
+  /* 1) The blur behind cards is redrawn on every frame: very heavy for a phone's graphics chip. */
   *,
   *::before,
   *::after {
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
+    /* 2) A picture that stays "fixed" while the page scrolls is redrawn on every scroll step. */
+    background-attachment: scroll !important;
+    will-change: auto !important;
   }
 
-  /* 2) Stop the moving / twinkling star and particle layers (they redraw the screen all the time). */
-  .tdb-star-layer,
-  [class*="starfield"],
-  [class*="stars"],
-  [class*="particle"],
-  [class*="twinkle"],
-  [class*="sparkle"] {
+  /* 3) The big glowing blobs (home page): they are already soft radial gradients, so the extra
+        90px blur + endless animation costs a lot and adds almost nothing. Keep the soft glow only. */
+  .qw_spot {
+    filter: none !important;
     animation: none !important;
-    will-change: auto !important;
-    transition: none !important;
+  }
+
+  /* 4) Stop every endless animation (text shine, gradient drift, pulses, drifting stars...).
+        Each one finishes at once and stays in its final look. Loading spinners keep turning. */
+  *:not([class*="spin"]):not([class*="load"]):not([class*="skeleton"]),
+  *:not([class*="spin"]):not([class*="load"]):not([class*="skeleton"])::before,
+  *:not([class*="spin"]):not([class*="load"]):not([class*="skeleton"])::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0s !important;
   }
 }
