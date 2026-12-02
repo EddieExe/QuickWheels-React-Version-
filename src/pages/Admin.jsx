@@ -1344,7 +1344,17 @@ export default function Admin() {
   const [selectAllMode, setSelectAllMode]   = useState(false);
   const [dealers, setDealers] = useState([]);
   const [cars, setCars] = useState([]);
-  const [emergencyTab, setEmergencyTab] = useState("breakdown");
+  const [emergencyTab, setEmergencyTab] = useState("sos"); // SOS first: it is the most urgent
+  // Customers who pressed the SOS button and are not resolved yet (live), for the red counters.
+  const [sosActive, setSosActive] = useState(0);
+  useEffect(() => {
+    const unsub = onSnapshot(
+      query(collection(db, "emergency_events"), where("status", "!=", "resolved")),
+      (snap) => setSosActive(snap.size),
+      () => setSosActive(0),
+    );
+    return () => unsub();
+  }, []);
   const [filterType, setFilterType] = useState("all");
   const [search, setSearch] = useState("");
   const [isStatsVisible, setIsStatsVisible] = useState(getDefaultCollapsibleOpen);
@@ -8078,7 +8088,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                         <div>
                           <p style={{ margin: "0 0 4px", fontSize: "10px", letterSpacing: "2px", fontWeight: "700", opacity: 0.65 }}>INCIDENT COMMAND</p>
                           <p style={{ margin: "0 0 2px", fontWeight: "800", fontSize: "18px", letterSpacing: "-0.4px", lineHeight: 1.1 }}>
-                            {(bookings?.filter(b => b.breakdownRequested || b.extensionRequested)?.length || 0)} Active
+                            {(bookings?.filter(b => b.breakdownRequested || b.extensionRequested)?.length || 0) + sosActive} Active
                           </p>
                           <p style={{ margin: 0, fontSize: "10px", fontWeight: "500", opacity: 0.55 }}>Distress & extension alerts</p>
                         </div>
@@ -8102,6 +8112,57 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                         gap: "4px",
                         marginBottom: "12px"
                       }}>
+                        {/* SOS Tab - customers who pressed the SOS button */}
+                        <button
+                          onClick={() => setEmergencyTab("sos")}
+                          className="emergency-tab-btn"
+                          style={{
+                            padding: "12px 16px",
+                            borderRadius: "10px",
+                            border: "none",
+                            fontFamily: "'Quicksand', sans-serif",
+                            background: emergencyTab === "sos" ? "linear-gradient(135deg, #dc2626, #7f1d1d)" : "transparent",
+                            color: emergencyTab === "sos" ? "#fff" : "rgba(255,255,255,0.5)",
+                            fontSize: "12.5px",
+                            fontWeight: "700",
+                            cursor: "pointer",
+                            transition: "all 0.3s ease",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            gap: "10px",
+                            width: "100%",
+                            textAlign: "center"
+                          }}
+                          onMouseEnter={e => {
+                            if (emergencyTab !== "sos") {
+                              e.currentTarget.style.background = "rgba(220,38,38,0.08)";
+                              e.currentTarget.style.color = "#fca5a5";
+                            }
+                          }}
+                          onMouseLeave={e => {
+                            if (emergencyTab !== "sos") {
+                              e.currentTarget.style.background = "transparent";
+                              e.currentTarget.style.color = "rgba(255,255,255,0.5)";
+                            }
+                          }}
+                        >
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+                            <line x1="12" y1="9" x2="12" y2="13"/>
+                            <line x1="12" y1="17" x2="12.01" y2="17"/>
+                          </svg>
+                          <span>SOS</span>
+                          {sosActive > 0 && (
+                            <span style={{
+                              background: emergencyTab === "sos" ? "rgba(255,255,255,0.22)" : "#dc2626",
+                              color: "#fff", padding: "2px 8px", borderRadius: "6px", fontSize: "10px", fontWeight: "800"
+                            }}>
+                              {sosActive}
+                            </span>
+                          )}
+                        </button>
+
                         {/* Breakdown Tab - CENTERED */}
                         <button
                           onClick={() => setEmergencyTab("breakdown")}
@@ -8468,6 +8529,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                           animation: "fadeIn 0.4s cubic-bezier(0.16, 1, 0.3, 1)"
                         }}
                       >
+                        {emergencyTab === "sos" && <AdminEmergencyDashboard />}
                         {emergencyTab === "breakdown" && <BreakdownRequests bookings={bookings} />}
                         {emergencyTab === "automation" && <AdminStatusAutomation bookings={bookings} />}
                         {emergencyTab === "extension" && <AdminExtensionRequests bookings={bookings} />}

@@ -12149,7 +12149,7 @@ return (
                       gradient="linear-gradient(135deg,#7f1d1d 0%,#ef4444 100%)"
                       shadow="0 8px 24px rgba(239,68,68,0.25),inset 0 1px 1px rgba(255,255,255,0.15)"
                       label="INCIDENT COMMAND"
-                      value={`${pendingAssistanceCount} Active`}
+                      value={`${pendingAssistanceCount + (notifications || []).filter((n) => (n.type === "sos_alert" || n.origin === "sos_alert") && !n.read).length} Active`}
                       sub="Distress & assistance alerts"
                       icon={
                         <svg
@@ -12256,7 +12256,7 @@ return (
                         gradient="linear-gradient(135deg,#7f1d1d 0%,#ef4444 100%)"
                         shadow="0 8px 24px rgba(239,68,68,0.25),inset 0 1px 1px rgba(255,255,255,0.15)"
                         label="INCIDENT COMMAND"
-                        value={`${pendingAssistanceCount} Active`}
+                        value={`${pendingAssistanceCount + (notifications || []).filter((n) => (n.type === "sos_alert" || n.origin === "sos_alert") && !n.read).length} Active`}
                         sub="Distress & assistance alerts"
                         icon={
                           <svg
@@ -12405,6 +12405,61 @@ return (
                           padding: "24px",
                         }}
                       >
+                        {/* SOS: customers of this dealer who pressed the SOS button (saved by the server as a notice) */}
+                        {(() => {
+                          const sosList = (notifications || []).filter((n) => (n.type === "sos_alert" || n.origin === "sos_alert") && !n.read);
+                          if (!sosList.length) return null;
+                          const when = (t) => {
+                            try {
+                              const dt = t && t.toDate ? t.toDate() : t && t.seconds ? new Date(t.seconds * 1000) : t ? new Date(t) : null;
+                              return dt && !isNaN(dt) ? dt.toLocaleString() : "";
+                            } catch (e) {
+                              return "";
+                            }
+                          };
+                          return (
+                            <div style={{ marginBottom: "20px", display: "flex", flexDirection: "column", gap: "12px" }}>
+                              {sosList.map((n) => (
+                                <div
+                                  key={n.id}
+                                  style={{
+                                    background: "rgba(239,68,68,0.10)",
+                                    border: "1px solid rgba(239,68,68,0.45)",
+                                    borderRadius: "16px",
+                                    padding: "16px 18px",
+                                    display: "flex",
+                                    alignItems: "center",
+                                    gap: "14px",
+                                    flexWrap: "wrap",
+                                  }}
+                                >
+                                  <div style={{ fontSize: "26px" }}>{"\u{1F6A8}"}</div>
+                                  <div style={{ flex: 1, minWidth: "200px" }}>
+                                    <div style={{ fontWeight: 800, fontSize: "14px", color: "#fca5a5" }}>SOS emergency</div>
+                                    <div style={{ fontSize: "13px", opacity: 0.9 }}>{n.message}</div>
+                                    {when(n.createdAt) && <div style={{ fontSize: "11px", opacity: 0.55, marginTop: "4px" }}>{when(n.createdAt)}</div>}
+                                  </div>
+                                  <button
+                                    onClick={() => updateDoc(doc(db, "dealer_notifications", n.id), { read: true }).catch(() => {})}
+                                    style={{
+                                      padding: "10px 16px",
+                                      borderRadius: "10px",
+                                      border: "1px solid rgba(239,68,68,0.5)",
+                                      background: "rgba(239,68,68,0.15)",
+                                      color: "#fca5a5",
+                                      fontWeight: 700,
+                                      fontSize: "12px",
+                                      cursor: "pointer",
+                                      fontFamily: "'Quicksand', sans-serif",
+                                    }}
+                                  >
+                                    Mark as seen
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          );
+                        })()}
                         {selectedView === "requests" ? (
                           <AssistanceRequestList
                             dealerId={dealerId}
