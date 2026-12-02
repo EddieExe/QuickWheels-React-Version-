@@ -36,6 +36,7 @@ const ADMIN_SCREENS = {
   new_booking: { nav: "bookings" },
   booking_event: { nav: "bookings" },
   review: { nav: "reviews" },
+  sos_alert: { nav: "emergency" },
 };
 
 const seg = (v) => encodeURIComponent(String(v || "").slice(0, 120));
