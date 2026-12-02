@@ -41,6 +41,7 @@ const { makeEmailTemplatesAdmin } = require("./emailTemplatesAdmin");
 const { makePersonalData } = require("./personalData");
 const { summarizeBookings, summarizeDealers, summarizeCommissions, summarizeHealth, buildDigest } = require("./adminDigest");
 const { cancelNotice } = require("./cancelNotice");
+const { makeSosAlerts } = require("./sosAlerts");
 
 initializeApp();
 const db = getFirestore();
@@ -3035,7 +3036,7 @@ module.exports.pushOnCustomerNotice = onDocumentCreated("notifications/{id}", (e
 module.exports.pushOnDealerNotice = onDocumentCreated("dealer_notifications/{id}", (event) =>
   pushSafely("dealer", async () => {
     const n = event.data && event.data.data();
-    if (!n || !n.dealerId || n.read === true) return;
+    if (!n || !n.dealerId || n.read === true || n.origin === "sos_alert") return; // an SOS is pushed by alertOnSos below (it can never be muted)
     await sendAndLog("dealer", { dealerId: n.dealerId }, {
       title: `Dealer: ${n.title || "Update"}`, body: n.message, link: dealerLink(n), tag: `${n.type || "n"}_${n.bookingId || event.params.id}`, type: n.type,
     });
@@ -3089,4 +3090,12 @@ module.exports.pushAdminOnReview = onDocumentCreated("reviews/{reviewId}", (even
     const r = event.data && event.data.data();
     if (!r) return;
     await pushAdminEvents([adminReviewEvent(r)], event.params.reviewId);
+  }));
+
+// SOS: the SOS button saves a document in emergency_events. Tell every admin and the booking's dealer at once (bell notice + browser push that
+// ignores switches and quiet hours). See sosAlerts.js.
+const sosAlerts = makeSosAlerts({ db, FieldValue, getMessaging, safeLink: push.safeLink, logSystemEvent, adminLink, dealerLink });
+module.exports.alertOnSos = onDocumentCreated("emergency_events/{eventId}", (event) =>
+  pushSafely("sos", async () => {
+    await sosAlerts.handleSos(event.params.eventId, event.data && event.data.data());
   }));
