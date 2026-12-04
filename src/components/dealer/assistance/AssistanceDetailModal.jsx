@@ -2,6 +2,7 @@
 import { useState, useEffect } from "react";
 import { updateAssistanceStatus, cancelAssistanceRequest } from "../../../utils/assistanceUtils";
 import { ASSISTANCE_SERVICES, REQUEST_STATUS, STATUS_META } from "../../../utils/assistanceService";
+import SosDetailModal from "../../sos/SosDetailModal";
 
 const T = {
   cyan: "#4ce3f7",
@@ -38,7 +39,7 @@ const SERVICE_ETA = {
   towing: 75,
 };
 
-export default function AssistanceDetailModal({ request, dealerId, onClose, onUpdated }) {
+function StandardAssistanceDetailModal({ request, dealerId, onClose, onUpdated }) {
   const [loading, setLoading] = useState(false);
   const [action, setAction] = useState(null);
   const [rejectReason, setRejectReason] = useState("");
@@ -379,4 +380,13 @@ export default function AssistanceDetailModal({ request, dealerId, onClose, onUp
       </div>
     </div>
   );
+}
+
+// An SOS has its own screen (customer and emergency-contact numbers, live location, respond / resolve);
+// every other request keeps the screen above.
+export default function AssistanceDetailModal(props) {
+  if (props.request && props.request.isSos) {
+    return <SosDetailModal request={props.request} dealerId={props.dealerId} role="dealer" onClose={props.onClose} />;
+  }
+  return <StandardAssistanceDetailModal {...props} />;
 }

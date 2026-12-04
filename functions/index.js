@@ -3027,7 +3027,7 @@ const pushSafely = async (label, fn) => {
 module.exports.pushOnCustomerNotice = onDocumentCreated("notifications/{id}", (event) =>
   pushSafely("customer", async () => {
     const n = event.data && event.data.data();
-    if (!n || !n.userId || n.read === true) return;
+    if (!n || !n.userId || n.read === true || n.origin === "sos_alert") return; // SOS updates are pushed by onSosRequestUpdated (they can never be muted)
     await sendAndLog("customer", { uid: n.userId }, {
       title: n.title, body: n.message || n.body, link: customerLink(n), tag: `${n.type || "n"}_${n.bookingId || event.params.id}`, type: n.type,
     });
@@ -3092,10 +3092,32 @@ module.exports.pushAdminOnReview = onDocumentCreated("reviews/{reviewId}", (even
     await pushAdminEvents([adminReviewEvent(r)], event.params.reviewId);
   }));
 
-// SOS: the SOS button saves a document in emergency_events. Tell every admin and the booking's dealer at once (bell notice + browser push that
-// ignores switches and quiet hours). See sosAlerts.js.
-const sosAlerts = makeSosAlerts({ db, FieldValue, getMessaging, safeLink: push.safeLink, logSystemEvent, adminLink, dealerLink });
+// SOS (see sosAlerts.js): the SOS button saves a document in emergency_events. From that one event the server
+//  - creates the working record (assistance_requests, isSos: true) that the dealer and the admin handle,
+//  - tells every admin and the booking's dealer at once (bell notice + browser push that ignores switches and quiet hours),
+//  - tells the customer about every step ("Dealer has seen your SOS", "Help is on the way", ...), and
+//  - repeats the alert (3 and 10 minutes) when nobody answers.
+const sosAlerts = makeSosAlerts({ db, FieldValue, getMessaging, safeLink: push.safeLink, logSystemEvent, adminLink, dealerLink, customerLink });
 module.exports.alertOnSos = onDocumentCreated("emergency_events/{eventId}", (event) =>
   pushSafely("sos", async () => {
     await sosAlerts.handleSos(event.params.eventId, event.data && event.data.data());
   }));
+
+module.exports.onSosRequestUpdated = onDocumentUpdated("assistance_requests/{requestId}", (event) =>
+  pushSafely("sos update", async () => {
+    const before = event.data && event.data.before && event.data.before.data();
+    const after = event.data && event.data.after && event.data.after.data();
+    if (!after || !after.isSos) return; // ordinary roadside requests are not handled here
+    await sosAlerts.handleSosUpdate(event.params.requestId, before, after);
+  }));
+
+module.exports.sosEscalation = onSchedule(
+  { schedule: "every 1 minutes", timeZone: "Asia/Kolkata", timeoutSeconds: 120 },
+  async () => {
+    try {
+      await sosAlerts.sweepUnanswered();
+    } catch (err) {
+      await logSystemEvent("error", "SOS escalation sweep failed", { error: String(err.message).slice(0, 300) });
+    }
+  },
+);

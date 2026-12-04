@@ -14,6 +14,7 @@ import {
   where,
   orderBy,
   limit,
+  onSnapshot,
   doc,
   updateDoc,
   arrayUnion,
@@ -390,8 +391,10 @@ export async function getActiveAssistance(userId) {
     const snapshot = await getDocs(q);
     if (snapshot.empty) return null;
 
+    // An SOS is not a roadside request: it has its own screen (Emergency Hub), so it never shows up here.
     const docs = snapshot.docs
       .map(d => ({ id: d.id, ...d.data() }))
+      .filter(d => !d.isSos)
       .sort((a, b) => {
         const tsA = a.createdAt?.toDate?.() ?? new Date(a.createdAt ?? 0);
         const tsB = b.createdAt?.toDate?.() ?? new Date(b.createdAt ?? 0);
@@ -512,4 +515,30 @@ export async function getPendingAssistanceRequests(dealerId) {
     console.error('Failed to fetch assistance requests:', error);
     return [];
   }
+}
+
+// LIVE version of getPendingAssistanceRequests: calls onData again every time a request of this dealer changes
+// (new SOS, status change, ...). Returns the function that stops listening.
+export function subscribeToPendingAssistance(dealerId, onData, onError) {
+  const q = query(
+    collection(db, 'assistance_requests'),
+    where('dealerId', '==', dealerId),
+    where('status', 'in', [
+      REQUEST_STATUS.PENDING,
+      REQUEST_STATUS.CONFIRMED,
+      REQUEST_STATUS.DISPATCHED,
+      REQUEST_STATUS.EN_ROUTE,
+      REQUEST_STATUS.ARRIVED,
+      REQUEST_STATUS.IN_PROGRESS,
+    ]),
+    orderBy('createdAt', 'desc')
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => onData(snapshot.docs.map(d => ({ id: d.id, ...d.data() }))),
+    (error) => {
+      console.error('Live assistance requests failed:', error);
+      if (onError) onError(error);
+    }
+  );
 }

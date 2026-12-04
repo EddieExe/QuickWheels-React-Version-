@@ -383,7 +383,8 @@ export default function BreakdownRequests({ bookings = [] }) {
   useEffect(() => {
     const q = query(collection(db, "assistance_requests"), orderBy("createdAt", "desc"));
     const unsub = onSnapshot(q, snap => {
-      setRequests(snap.docs.map(d => ({
+      // SOS requests have their own SOS tab, so they are not listed as breakdowns.
+      setRequests(snap.docs.filter(d => !d.data().isSos).map(d => ({
         id: d.id,
         ...d.data(),
         createdAt: toDate(d.data().createdAt),

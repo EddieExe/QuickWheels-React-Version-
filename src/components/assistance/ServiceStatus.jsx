@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { STATUS_META, calculateETADisplay } from '../../utils/assistanceService';
+import { renderIcon } from '../../utils/iconRenderer';
 
 /**
  * Service Status Component
@@ -110,7 +111,8 @@ export default function ServiceStatus({ request, onCancel, loading }) {
         marginBottom: '14px',
       }}>
         <div style={{ fontSize: '44px', marginBottom: '8px', lineHeight: 1 }}>
-          {request?.serviceIcon || '🔧'}
+          {/* serviceIcon is saved as an icon object (not text) for roadside requests: printing it directly crashed this screen */}
+          {typeof request?.serviceIcon === 'string' ? request.serviceIcon : request?.serviceIcon ? renderIcon(request.serviceIcon, 44, statusMeta.color) : '🔧'}
         </div>
         <h3 style={{ color: '#fff', margin: '0 0 6px', fontSize: '16px', fontWeight: '700' }}>
           {request?.serviceName || 'Assistance'}
