@@ -75,7 +75,8 @@ import ColorSpots from "../components/ColorSpots";
 import PermissionGuard from "../components/PermissionGuard";
 import BulkActionBar from "../components/admin/BulkActionBar";
 import DealerLocationModal from "../components/admin/DealerLocationModal";
-import AdminEmergencyDashboard from "./admin/AdminEmergencyDashboard";
+import AdminSosCenter from "./admin/AdminSosCenter";
+import { subscribeAllSos, isSosActive } from "../utils/sosUtils";
 import SystemMonitoring from "./admin/SystemMonitoring";
 import useSystemHealth from "../hooks/useSystemHealth";
 import useAdminNotifications from "../hooks/useAdminNotifications";
@@ -1348,11 +1349,7 @@ export default function Admin() {
   // Customers who pressed the SOS button and are not resolved yet (live), for the red counters.
   const [sosActive, setSosActive] = useState(0);
   useEffect(() => {
-    const unsub = onSnapshot(
-      query(collection(db, "emergency_events"), where("status", "!=", "resolved")),
-      (snap) => setSosActive(snap.size),
-      () => setSosActive(0),
-    );
+    const unsub = subscribeAllSos((list) => setSosActive(list.filter(isSosActive).length), () => setSosActive(0));
     return () => unsub();
   }, []);
   const [filterType, setFilterType] = useState("all");
@@ -8529,7 +8526,7 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                           animation: "fadeIn 0.4s cubic-bezier(0.16, 1, 0.3, 1)"
                         }}
                       >
-                        {emergencyTab === "sos" && <AdminEmergencyDashboard />}
+                        {emergencyTab === "sos" && <AdminSosCenter />}
                         {emergencyTab === "breakdown" && <BreakdownRequests bookings={bookings} />}
                         {emergencyTab === "automation" && <AdminStatusAutomation bookings={bookings} />}
                         {emergencyTab === "extension" && <AdminExtensionRequests bookings={bookings} />}

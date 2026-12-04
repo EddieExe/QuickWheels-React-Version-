@@ -14,6 +14,7 @@ import AttractionsNearby from "../components/AttractionsNearby";
 import LiveNavigation from "../components/LiveNavigation";
 import useDealerRoute, { PRE_PICKUP_STATUSES } from "../hooks/useDealerRoute";
 import EmergencyHub from "../components/emergency/emergencyHub";
+import SosLiveSharing from "../components/emergency/SosLiveSharing";
 import AssistanceRequest from "../components/assistance/AssistanceRequest";
 import TripExtensionModal from "../components/TripExtensionModal";
 import NotificationCenter from "../components/notifications/NotificationCenter";
@@ -607,6 +608,8 @@ function TripDashboardInner() {
 
   return (
     <div className="tdb-root">
+      {/* While the customer has an open SOS, keep their position fresh for the dealer and the admin (renders nothing). */}
+      <SosLiveSharing />
 
       {/* ══ Ambient starfield + glow backdrop (matches admin) ══ */}
       <div className="tdb-stars" aria-hidden="true">

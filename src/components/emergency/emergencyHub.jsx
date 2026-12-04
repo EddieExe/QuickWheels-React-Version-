@@ -12,6 +12,8 @@ import {
   getNearbyHospitals,
 } from '../../utils/emergencyHubService';
 import SOSButton from './SOSButton';
+import SosLiveStatus from './SosLiveStatus';
+import { subscribeUserActiveSos } from '../../utils/sosUtils';
 import EmergencyContactCard from './emergencyContactCard';
 
 /* ─────────────────────────────────────────────────────────────
@@ -409,7 +411,14 @@ export default function EmergencyHub({ booking, onOpenContactModal, onRouteSelec
   const [loadingData,      setLoadingData]      = useState(true);
   const [loadingHospitals, setLoadingHospitals] = useState(false);
   const [activeTab,        setActiveTab]        = useState('sos');
+  // The customer's own SOS that is still open (live). While it is open the SOS button gives way to its live status.
+  const [activeSos,        setActiveSos]        = useState(null);
   const loadedRef = useRef(false);
+
+  useEffect(() => {
+    if (!user || !user.uid) return undefined;
+    return subscribeUserActiveSos(user.uid, setActiveSos, () => {});
+  }, [user]);
 
   useEffect(() => {
     if (!loadedRef.current) {
@@ -597,11 +606,15 @@ export default function EmergencyHub({ booking, onOpenContactModal, onRouteSelec
       {activeTab === 'sos' && (
         <div style={{ animation: 'eh-fade-in 0.2s ease' }}>
           <div style={{ marginBottom: 18, paddingTop: 4 }}>
-            <SOSButton
-              onActivate={handleSOSActivation}
-              onReset={handleSOSReset}
-              disabled={sendingAlert}
-            />
+            {activeSos ? (
+              <SosLiveStatus request={activeSos} customerName={user && (user.displayName || user.email)} />
+            ) : (
+              <SOSButton
+                onActivate={handleSOSActivation}
+                onReset={handleSOSReset}
+                disabled={sendingAlert}
+              />
+            )}
           </div>
 
           {sendingAlert && (
@@ -617,7 +630,7 @@ export default function EmergencyHub({ booking, onOpenContactModal, onRouteSelec
             </div>
           )}
 
-          <AlertBanner status={alertStatus} />
+          {!activeSos && <AlertBanner status={alertStatus} />}
 
           <GPSStatusCard userLocation={userLocation} locationError={locationError} />
 

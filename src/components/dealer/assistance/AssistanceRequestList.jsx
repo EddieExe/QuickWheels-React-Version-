@@ -1,6 +1,8 @@
 // src/components/dealer/assistance/AssistanceRequestList.jsx
-import { useState, useEffect, useCallback } from "react";
-import { getPendingAssistanceRequests, REQUEST_STATUS, STATUS_META } from "../../../utils/assistanceUtils";
+import { useState, useEffect } from "react";
+import { subscribeToPendingAssistance, REQUEST_STATUS, STATUS_META } from "../../../utils/assistanceUtils";
+import SosCard from "../../sos/SosCard";
+import { renderIcon } from "../../../utils/iconRenderer";
 import { ASSISTANCE_SERVICES } from "../../../utils/assistanceService";
 
 const T = {
@@ -16,43 +18,29 @@ export default function AssistanceRequestList({ dealerId, onSelectRequest }) {
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState("all");
   
-  // FIX: loadRequests was recreated fresh every render (plain const arrow
-  // fn) but referenced inside useEffect without being a dependency —
-  // adding it naively would've retriggered the effect (and the 30s
-  // interval setup) on every single render. Wrapping it in useCallback
-  // keyed on dealerId gives it a stable reference that only changes when
-  // dealerId actually changes, so it can be safely and correctly listed
-  // as a dependency below.
-  const loadRequests = useCallback(async () => {
-    setLoading(true);
-    const pendingRequests = await getPendingAssistanceRequests(dealerId);
-    setRequests(pendingRequests);
-    setLoading(false);
+  // LIVE: the list updates by itself the moment a request arrives or changes (no refresh, no 30-second wait).
+  // This matters most for an SOS: it must appear and change instantly.
+  useEffect(() => {
+    if (!dealerId) return undefined;
+    const unsub = subscribeToPendingAssistance(
+      dealerId,
+      (list) => { setRequests(list); setLoading(false); },
+      () => setLoading(false)
+    );
+    return () => unsub();
   }, [dealerId]);
 
-  useEffect(() => {
-    if (!dealerId) return;
-    // FIX (react-hooks/set-state-in-effect): calling loadRequests()
-    // directly here meant its first line (setLoading(true)) ran
-    // synchronously as part of the effect's own execution, triggering an
-    // extra render before the fetch even started. The setInterval call
-    // right below was never flagged because IT only invokes loadRequests
-    // later, via a timer callback — not synchronously inside the effect
-    // body. Using the same timer-based deferral for the initial call
-    // (setTimeout with 0ms) matches that already-correct pattern instead
-    // of introducing a different one.
-    const initial = setTimeout(loadRequests, 0);
-    const interval = setInterval(loadRequests, 30000);
-    return () => {
-      clearTimeout(initial);
-      clearInterval(interval);
-    };
-  }, [dealerId, loadRequests]);
-  
-  const filteredRequests = requests.filter(req => {
-    if (filter === "all") return true;
-    return req.status === filter;
-  });
+  // An SOS always comes first (oldest unanswered SOS on top), then the other requests.
+  const filteredRequests = requests
+    .filter(req => {
+      if (filter === "all") return true;
+      return req.status === filter;
+    })
+    .sort((x, y) => {
+      if (!!x.isSos !== !!y.isSos) return x.isSos ? -1 : 1;
+      if (x.isSos && y.isSos) return (x.createdAt?.seconds || 0) - (y.createdAt?.seconds || 0);
+      return 0;
+    });
   
   const getPriorityInfo = (serviceType) => {
     const priorities = {
@@ -285,6 +273,9 @@ export default function AssistanceRequestList({ dealerId, onSelectRequest }) {
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
             {filteredRequests.map(request => {
+              if (request.isSos) {
+                return <SosCard key={request.id} request={request} role="dealer" onOpen={onSelectRequest} />;
+              }
               const service = ASSISTANCE_SERVICES[request.serviceType] || { name: request.serviceType, icon: "🛠️" };
               const priority = getPriorityInfo(request.serviceType);
               const statusMeta = STATUS_META[request.status];
@@ -321,7 +312,7 @@ export default function AssistanceRequestList({ dealerId, onSelectRequest }) {
                   }}>
                     <div className="ar-card-top-left">
                       <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "5px", flexWrap: "wrap" }}>
-                        <span style={{ fontSize: "24px" }}>{service.icon}</span>
+                        <span style={{ fontSize: "24px", display: "inline-flex" }}>{typeof service.icon === "string" ? service.icon : renderIcon(service.icon, 24, service.color)}</span>
                         <h3 style={{ margin: 0, color: "#fff", fontSize: "16px", fontWeight: "700" }}>{service.name}</h3>
                         <span style={{
                           padding: "3px 10px",

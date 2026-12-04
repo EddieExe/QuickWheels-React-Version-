@@ -407,8 +407,10 @@ export async function getActiveAssistance(userId) {
     if (snapshot.empty) return null;
 
     // Sort client-side by createdAt descending
+    // An SOS is not a roadside request: it has its own screen (Emergency Hub), so it never shows up here.
     const docs = snapshot.docs
       .map(d => ({ id: d.id, ...d.data() }))
+      .filter(d => !d.isSos)
       .sort((a, b) => {
         const tsA = a.createdAt?.toDate?.() ?? new Date(a.createdAt ?? 0);
         const tsB = b.createdAt?.toDate?.() ?? new Date(b.createdAt ?? 0);
