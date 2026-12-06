@@ -36,6 +36,7 @@ import { focusBookingSoon } from "../utils/focusBooking";
 import { callFunction, errorText } from "../utils/callFunction";
 import RouteToDealerButton from "../components/shared/RouteToDealerButton";
 import EmergencyContactModal from "../components/EmergencyContactModal";
+import BookingSosChip from "../components/emergency/BookingSosChip";
 import { validatePhone, formatPhone } from "../utils/phoneValidator";
 import { getEmergencyContact } from "../utils/emergencyService";
 import {
@@ -414,6 +415,8 @@ function BookingCard({ booking, onCancelClick, onWriteReview }) {
           <PayOnlineButton booking={booking} compact />
           <PayOnlineButton booking={booking} kind="deposit" compact />
           <PaymentReceipts bookingId={booking.id} role="customer" uid={booking.userId} />
+          {/* shows only when this trip had an SOS */}
+          <BookingSosChip uid={booking.userId} bookingDocId={booking.id} />
           {hasReportData && (
             <button onClick={() => setShowReport(true)} style={{ padding: "6px 12px", borderRadius: "8px", cursor: "pointer", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.15)", color: "#fff", fontSize: "11px", fontWeight: "700", fontFamily: "inherit" }}>📋 Report</button>
           )}
