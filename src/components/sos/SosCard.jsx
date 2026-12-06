@@ -1,7 +1,7 @@
 // src/components/sos/SosCard.jsx
 // One SOS in a list (dealer: inside "All Requests"; admin: SOS center). Click it to open the full details.
 import { useEffect, useState } from "react";
-import { SOS_STATUS, elapsedSeconds, formatElapsed, telHref, mapsHref, locationFreshness, isSosActive, toDate } from "../../utils/sosUtils";
+import { SOS_STATUS, elapsedSeconds, formatElapsed, telHref, mapsHref, locationFreshness, isSosActive, toDate, problemLabel, messagesOf, PROBLEM_TYPES } from "../../utils/sosUtils";
 
 // Re-renders every few seconds so timers and "updated 20s ago" stay true.
 export function useTick(ms = 5000) {
@@ -62,6 +62,7 @@ export default function SosCard({ request, role = "dealer", onOpen }) {
         <span style={{ padding: "3px 10px", borderRadius: "20px", fontSize: "10px", fontWeight: 800, color: meta.color, border: `1px solid ${meta.color}66`, background: `${meta.color}1f` }}>{meta.short}</span>
         {urgent && <span style={{ padding: "3px 10px", borderRadius: "20px", fontSize: "10px", fontWeight: 800, color: "#fff", background: "#dc2626" }}>NO RESPONSE YET</span>}
         {r.escalationLevel > 0 && active && <span style={{ padding: "3px 10px", borderRadius: "20px", fontSize: "10px", fontWeight: 800, color: "#fbbf24", border: "1px solid rgba(251,191,36,0.5)" }}>ESCALATED</span>}
+        {r.problemType && <span style={{ padding: "3px 10px", borderRadius: "20px", fontSize: "10px", fontWeight: 800, color: "#fecaca", border: "1px solid rgba(239,68,68,0.5)", background: "rgba(239,68,68,0.15)" }}>{((PROBLEM_TYPES.find((x) => x.id === r.problemType) || {}).icon || "")} {problemLabel(r.problemType).toUpperCase()}</span>}
         <span style={{ marginLeft: "auto", fontSize: "12px", fontWeight: 800, color: active ? "#fff" : "rgba(255,255,255,0.5)" }}>
           {active ? `\u23F1 ${formatElapsed(since)}` : doneIn !== null ? `closed after ${formatElapsed(doneIn)}` : ""}
         </span>
@@ -78,6 +79,11 @@ export default function SosCard({ request, role = "dealer", onOpen }) {
         {r.assignedProvider && <span style={{ color: "#93c5fd" }}>{"\u{1F6E0}"} Help: {r.assignedProvider.name}</span>}
         {r.respondedBy && r.respondedBy.name && <span style={{ color: "rgba(255,255,255,0.55)" }}>Handled by {r.respondedBy.name}</span>}
       </div>
+
+      {(() => {
+        const msgs = messagesOf(r); const lastC = [...msgs].reverse().find((m) => m.from === "customer");
+        return lastC ? <div style={{ marginTop: "8px", fontSize: "12px", color: "#fecaca", background: "rgba(239,68,68,0.1)", borderRadius: "10px", padding: "7px 10px" }}>{"\u{1F4AC}"} {c.name || "Customer"}: {lastC.text.length > 110 ? `${lastC.text.slice(0, 110)}...` : lastC.text}</div> : null;
+      })()}
 
       <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginTop: "12px" }}>
         <ActionLink href={telHref(c.phone)} tone="green" title="Call the customer">{"\u{1F4DE}"} Call customer</ActionLink>

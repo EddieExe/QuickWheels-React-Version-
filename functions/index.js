@@ -1400,6 +1400,17 @@ module.exports.requestExtension = onCall(async (request) => {
     customerEmail: booking.userEmail,
     actionData: { requestId: ref.id, requestedDays: days, newDropoffDate: newDateOnly },
   });
+  // The admin hears about it too (bell notice + push). Before, only the dealer was told.
+  try {
+    await db.collection("admin_notifications").add({
+      type: "extension_requested", title: "Extension request",
+      message: `${who} asks to extend ${booking.carModel || "their trip"} by ${days} day(s) to ${newDateOnly}. The dealer has ${EXTENSION_RESPONSE_MINUTES} minutes to respond.`,
+      icon: "\u{1F4C5}", accent: "#a855f7", read: false, bookingId: bookingId || null, metadata: { requestId: ref.id, dealerId: booking.dealerId || null },
+      createdAt: FieldValue.serverTimestamp(),
+    });
+  } catch (err) {
+    console.error("[extensions] admin notification failed:", err);
+  }
   await notifyCustomer(booking.userId, {
     title: "Extension request sent",
     message:
@@ -1473,6 +1484,9 @@ async function applyApprovedExtension(requestId, { by, auto = false, notes = "" 
       // restart the late-return timer from the new date
       lateReturnNotified: false,
       lateReturnFee: null,
+      // "Return pending" means "the return day has come". If the new return day is still in the future, the trip is ongoing again
+      // (before, the trip dashboard kept saying "return pending" after an approved extension).
+      ...(b.status === "return_pending" && newDropoffDate && Date.now() < newDropoffDate.getTime() ? { status: "ongoing_trip" } : {}),
     });
     tx.update(reqRef, {
       status: "approved",
@@ -1482,7 +1496,7 @@ async function applyApprovedExtension(requestId, { by, auto = false, notes = "" 
       notes: notes || (auto ? `Auto-confirmed: no dealer response within ${EXTENSION_RESPONSE_MINUTES} minutes` : ""),
     });
     tx.set(bookingRef.collection("statusHistory").doc(`${Date.now()}_extension`), {
-      status: b.status, previousStatus: b.status, timestamp: nowIso,
+      status: b.status === "return_pending" && newDropoffDate && Date.now() < newDropoffDate.getTime() ? "ongoing_trip" : b.status, previousStatus: b.status, timestamp: nowIso,
       confirmedBy: auto ? "system" : "dealer",
       reason: `Trip extended by ${days} day(s)${auto ? " (auto-confirmed)" : " (dealer approved)"}`,
     });

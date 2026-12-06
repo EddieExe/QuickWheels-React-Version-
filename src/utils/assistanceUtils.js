@@ -530,12 +530,17 @@ export function subscribeToPendingAssistance(dealerId, onData, onError) {
       REQUEST_STATUS.EN_ROUTE,
       REQUEST_STATUS.ARRIVED,
       REQUEST_STATUS.IN_PROGRESS,
-    ]),
-    orderBy('createdAt', 'desc')
+    ])
+    // no orderBy here on purpose: it needs a composite database index, and without that index the query fails and the
+    // dealer sees an empty list. The list is sorted below instead.
   );
   return onSnapshot(
     q,
-    (snapshot) => onData(snapshot.docs.map(d => ({ id: d.id, ...d.data() }))),
+    (snapshot) => onData(
+      snapshot.docs
+        .map(d => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0))
+    ),
     (error) => {
       console.error('Live assistance requests failed:', error);
       if (onError) onError(error);

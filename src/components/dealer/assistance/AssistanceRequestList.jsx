@@ -16,6 +16,7 @@ const T = {
 export default function AssistanceRequestList({ dealerId, onSelectRequest }) {
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [filter, setFilter] = useState("all");
   
   // LIVE: the list updates by itself the moment a request arrives or changes (no refresh, no 30-second wait).
@@ -24,8 +25,8 @@ export default function AssistanceRequestList({ dealerId, onSelectRequest }) {
     if (!dealerId) return undefined;
     const unsub = subscribeToPendingAssistance(
       dealerId,
-      (list) => { setRequests(list); setLoading(false); },
-      () => setLoading(false)
+      (list) => { setRequests(list); setLoading(false); setLoadError(""); },
+      (e) => { setLoading(false); setLoadError(e && e.message ? e.message : "Could not load requests."); }
     );
     return () => unsub();
   }, [dealerId]);
@@ -238,6 +239,11 @@ export default function AssistanceRequestList({ dealerId, onSelectRequest }) {
           ))}
         </div>
         
+        {loadError && (
+          <div style={{ marginBottom: "14px", padding: "12px 16px", borderRadius: "12px", background: "rgba(239,68,68,0.12)", border: "1px solid rgba(239,68,68,0.5)", color: "#fca5a5", fontSize: "13px", fontWeight: 600 }}>
+            Could not load your requests: {loadError}
+          </div>
+        )}
         {filteredRequests.length === 0 ? (
           <div className="ar-empty-state" style={{
             background: "rgba(255,255,255,.02)",

@@ -201,4 +201,84 @@ export async function pushSosLocation(requestId, loc) {
 
 export function cancelSosByCustomer(requestId, customerName) {
   return updateSosStatus(requestId, "cancelled", { note: "Cancelled by the customer (false alarm)", actor: { role: "customer", name: customerName || "Customer" } });
-} 
+}
+
+// ---------- problem type, messages, phone ----------
+export const PROBLEM_TYPES = [
+  { id: "accident", label: "Accident", icon: "\u{1F4A5}" },
+  { id: "medical", label: "Medical emergency", icon: "\u{1FA7A}" },
+  { id: "breakdown", label: "Car broke down", icon: "\u{1F527}" },
+  { id: "unsafe", label: "I feel unsafe", icon: "\u26A0\uFE0F" },
+  { id: "fire", label: "Fire / smoke", icon: "\u{1F525}" },
+  { id: "other", label: "Something else", icon: "\u{1F4AC}" },
+];
+export const problemLabel = (id) => (PROBLEM_TYPES.find((p) => p.id === id) || {}).label || "";
+
+// Ready-made messages for the responder (tap, edit if needed, send).
+export const QUICK_REPLIES = [
+  "We received your SOS. Help is being arranged. Please stay where you are.",
+  "Are you safe? Please reply or call us.",
+  "Please share a nearby landmark or your exact situation.",
+  "Help is on the way. Please stay in a safe place away from traffic.",
+  "Our team will call you in a minute. Please keep your phone with you.",
+];
+
+export const messagesOf = (r) => (r && Array.isArray(r.messages) ? [...r.messages].sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp))) : []);
+
+// A message everybody on the SOS can read. from = "customer" | "dealer" | "admin"
+export async function sendSosMessage(requestId, text, actor) {
+  const t = String(text || "").trim().slice(0, 500);
+  if (t.length < 1) return { success: false, error: "Write a message first." };
+  try {
+    await updateDoc(doc(db, "assistance_requests", requestId), {
+      updatedAt: serverTimestamp(),
+      messages: arrayUnion({ from: actor.role, name: String(actor.name || "").slice(0, 60), text: t, timestamp: new Date().toISOString() }),
+    });
+    return { success: true };
+  } catch (err) {
+    console.error("[sos] message failed:", err);
+    return { success: false, error: err.message };
+  }
+}
+
+// The customer says what the problem is (shown on the dealer's and the admin's card).
+export async function setSosProblem(requestId, problemType) {
+  try {
+    await updateDoc(doc(db, "assistance_requests", requestId), { problemType, updatedAt: serverTimestamp() });
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
+// No phone number on the account: the customer can add it while the SOS is open, so help can call them.
+export async function saveCustomerPhone(requestId, email, phone) {
+  const p = String(phone || "").trim();
+  if (p.replace(/\D/g, "").length < 8) return { success: false, error: "Enter a valid phone number." };
+  try {
+    await updateDoc(doc(db, "assistance_requests", requestId), { "customer.phone": p.slice(0, 30), updatedAt: serverTimestamp() });
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+  if (email) { try { await updateDoc(doc(db, "users", email), { phone: p.slice(0, 30) }); } catch (e) { /* the SOS record already has it */ } }
+  return { success: true };
+}
+
+// ---------- more live lists ----------
+// Every SOS of one dealer (open and closed): the dealer's "needs attention" tray.
+export function subscribeDealerSos(dealerId, onData, onError) {
+  return onSnapshot(
+    query(collection(db, "assistance_requests"), where("dealerId", "==", dealerId), where("isSos", "==", true), limit(100)),
+    (snap) => onData(sortSos(snap.docs.map(withId))),
+    (e) => onError && onError(e),
+  );
+}
+
+// All SOS of one customer (open and closed): "My SOS" history.
+export function subscribeUserSos(uid, onData, onError) {
+  return onSnapshot(
+    query(collection(db, "assistance_requests"), where("userId", "==", uid), where("isSos", "==", true), limit(100)),
+    (snap) => onData(sortSos(snap.docs.map(withId))),
+    (e) => onError && onError(e),
+  );
+}

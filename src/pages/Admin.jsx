@@ -76,6 +76,7 @@ import PermissionGuard from "../components/PermissionGuard";
 import BulkActionBar from "../components/admin/BulkActionBar";
 import DealerLocationModal from "../components/admin/DealerLocationModal";
 import AdminSosCenter from "./admin/AdminSosCenter";
+import SosAttentionTray from "../components/sos/SosAttentionTray";
 import { subscribeAllSos, isSosActive } from "../utils/sosUtils";
 import SystemMonitoring from "./admin/SystemMonitoring";
 import useSystemHealth from "../hooks/useSystemHealth";
@@ -3864,6 +3865,8 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
     <div className="dd_ambient_a" aria-hidden="true"></div>
     <div className="dd_ambient_b" aria-hidden="true"></div>
     <ColorSpots density="sparse" />
+    {/* SOS and extension requests that still need a decision stay visible on every screen */}
+    <SosAttentionTray role="admin" />
     <style>
       {`
           .admin-split-layout {

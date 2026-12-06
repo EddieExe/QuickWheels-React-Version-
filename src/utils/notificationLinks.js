@@ -1,19 +1,19 @@
-// src/utils/notificationLinks.js
-// Where a notification takes you when it is clicked (the bells inside the site). The same rules are used on the server for the
-// browser push alerts: functions/notificationLinks.js. Keep the two in step.
+// functions/notificationLinks.js
+// ONE place that decides which page a notification opens (used by the browser push messages, and by the screens in
+// the same way). Every link is a plain path on our own site, so it is safe to put in a push message.
+// The old "link" / "actionUrl" values saved in the notices are not used: they are empty or point to pages that
+// do not exist (for example /dealer/extension-requests).
+//
+//   customer -> /trip-dashboard/<id>  (trip things)   or  /profile?tab=bookings&booking=<id>   or  /profile?tab=notifications
+//   dealer   -> /dealer?tab=<tab>&booking=<id>
+//   admin    -> /admin?nav=<screen>&dealer=<id>
+// The tab / nav names below are the real ones used by DealerDashboard.jsx (activeTab) and Admin.jsx (activeNav).
+// The same rules for the in-app bells are in src/utils/notificationLinks.js: keep the two in step.
 
 const TRIP_TYPES = new Set([
   "trip_started", "trip_reminder", "pickup_reminder", "return_reminder", "extra_charges", "no_show_penalty",
   "sos_alert", "assistance_update", "assistance_requested", "extension_approved", "extension_requested", "weather_alert",
 ]);
-
-/** Customer: a path on the site. */
-export function customerLinkFor(n) {
-  const id = n && n.bookingId;
-  if (id && TRIP_TYPES.has(n.type)) return `/trip-dashboard/${encodeURIComponent(String(id))}`;
-  if (id) return `/profile?tab=bookings&booking=${encodeURIComponent(String(id))}`;
-  return "/profile?tab=notifications";
-}
 
 const DEALER_TABS = {
   extension_request: "extensionRequests",
@@ -31,25 +31,37 @@ const DEALER_TABS = {
   commission_settled: "commission",
 };
 
-/** Dealer: the DealerDashboard tab (its activeTab id) to open for a notice. */
-export const dealerTabFor = (n) => (n && DEALER_TABS[n.type]) || "bookings";
-
 const ADMIN_SCREENS = {
   dealer_document: { nav: "dealers", view: "documents" },
   new_booking: { nav: "bookings" },
   booking_event: { nav: "bookings" },
   review: { nav: "reviews" },
+  sos_alert: { nav: "emergency" },
+  extension_requested: { nav: "emergency" },
 };
 
-/**
- * Admin: a path like "/admin?nav=dealers&dealer=ID&view=documents" for an item of the admin bell.
- * Saved notices keep their real type in n.kind (n.type is "event" for every bell item); booking items have a bookingId.
- */
-export function adminLinkFor(n) {
-  const kind = (n && (n.kind || n.type)) || "";
-  if (kind.startsWith("commission")) return "/admin?nav=dealers&open=commission";
-  const s = ADMIN_SCREENS[kind] || (n && n.type === "extension" ? { nav: "bookings" } : n && n.bookingId ? { nav: "bookings" } : { nav: "overview" });
-  const dealerId = n && n.metadata && n.metadata.dealerId;
-  const booking = s.nav === "bookings" && n && n.bookingId ? `&booking=${encodeURIComponent(String(n.bookingId))}` : ""; // the screen scrolls to that booking
-  return `/admin?nav=${s.nav}${dealerId ? `&dealer=${encodeURIComponent(String(dealerId))}` : ""}${s.view ? `&view=${s.view}` : ""}${booking}`;
+const seg = (v) => encodeURIComponent(String(v || "").slice(0, 120));
+
+function customerLink(n) {
+  const id = n && n.bookingId;
+  if (id && TRIP_TYPES.has(n.type)) return `/trip-dashboard/${seg(id)}`;
+  if (id) return `/profile?tab=bookings&booking=${seg(id)}`;
+  return "/profile?tab=notifications";
 }
+
+function dealerLink(n) {
+  const tab = (n && DEALER_TABS[n.type]) || "bookings";
+  const id = n && n.bookingId;
+  return `/dealer?tab=${tab}${id && tab === "bookings" ? `&booking=${seg(id)}` : ""}`;
+}
+
+function adminLink(n) {
+  // saved commission notices (written by the commission functions) open the Commission window
+  if (n && typeof n.type === "string" && n.type.startsWith("commission")) return "/admin?nav=dealers&open=commission";
+  const s = (n && ADMIN_SCREENS[n.type]) || { nav: "overview" };
+  const dealerId = n && n.metadata && n.metadata.dealerId;
+  const booking = s.nav === "bookings" && n && n.bookingId ? `&booking=${seg(n.bookingId)}` : ""; // the screen scrolls to that booking
+  return `/admin?nav=${s.nav}${dealerId ? `&dealer=${seg(dealerId)}` : ""}${s.view ? `&view=${s.view}` : ""}${booking}`;
+}
+
+module.exports = { customerLink, dealerLink, adminLink };
