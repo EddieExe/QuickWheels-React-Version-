@@ -178,9 +178,49 @@ function makeSosAlerts({ db, FieldValue, getMessaging, safeLink, logSystemEvent,
   // ---------- 2. the SOS request changed ----------
   const EVENT_STATUS = { completed: "resolved", cancelled: "resolved" };
 
+  // New chat messages: a message from the dealer / admin reaches the customer's phone at once; a message from the
+  // customer reaches the dealer and every admin. Each message is delivered once (fixed notice ids).
+  async function deliverMessages(requestId, before, after) {
+    const old = before && Array.isArray(before.messages) ? before.messages.length : 0;
+    const all = Array.isArray(after.messages) ? after.messages : [];
+    const out = [];
+    for (let i = old; i < all.length; i++) {
+      const m = all[i] || {};
+      const text = clip(m.text, 140);
+      if (!text) continue;
+      const tag = `sosmsg_${requestId}_${i}`;
+      const bookingDocId = (after.bookingInfo && after.bookingInfo.bookingDocId) || null;
+      if (m.from === "customer") {
+        const msg = `${whoOf(after)}: ${text}`;
+        const first = await saveOnce("admin_notifications", tag, {
+          type: "sos_alert", icon: "\u{1F4AC}", accent: "#ef4444", read: false, bookingId: bookingDocId, origin: "booking_event",
+          title: "SOS message", message: msg, metadata: { requestId }, createdAt: FieldValue.serverTimestamp(),
+        }).catch(() => false);
+        if (first) {
+          await pushTo("admin", { admin: true }, { title: "Admin: SOS message", body: msg, link: adminLink({ type: "sos_alert" }), tag });
+          if (after.dealerId) await pushTo(`dealer ${after.dealerId}`, { dealerId: after.dealerId }, { title: "Dealer: SOS message", body: msg, link: dealerLink({ type: "sos_alert" }), tag });
+        }
+        out.push({ to: "staff", i });
+      } else if (m.from === "dealer" || m.from === "admin") {
+        const who = m.from === "dealer" ? "Your dealer" : "QuickWheels";
+        const body = `${who}: ${text}`;
+        if (after.userId) {
+          const first = await saveOnce("notifications", tag, {
+            userId: after.userId, type: "sos_alert", origin: "sos_alert", title: "SOS message", message: body,
+            icon: "\u{1F4AC}", color: "#ef4444", priority: "high", read: false, link: null, bookingId: bookingDocId, metadata: { requestId }, createdAt: FieldValue.serverTimestamp(),
+          }).catch(() => false);
+          if (first) await pushTo("customer", { uid: after.userId }, { title: "QuickWheels SOS message", body, link: customerLink({ type: "sos_alert", bookingId: bookingDocId }), tag });
+        }
+        out.push({ to: "customer", i });
+      }
+    }
+    return out;
+  }
+
   async function handleSosUpdate(requestId, before, after) {
     if (!after || !after.isSos) return { skipped: true };
-    if (before && before.status === after.status) return { skipped: true, reason: "no status change" };
+    const messages = await deliverMessages(requestId, before, after);
+    if (before && before.status === after.status) return messages.length ? { messages } : { skipped: true, reason: "no status change" };
     const st = after.status;
     const last = (Array.isArray(after.statusHistory) && after.statusHistory[after.statusHistory.length - 1]) || {};
     const by = last.by || {};

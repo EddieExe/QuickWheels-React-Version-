@@ -19,18 +19,28 @@ export default function SosLiveSharing() {
   const id = active && active.id;
   useEffect(() => {
     if (!id || typeof navigator === "undefined" || !navigator.geolocation) return undefined;
-    let last = 0;
+    // A browser only reports a position when it CHANGES (a phone standing still, or a laptop, reports once). So the last known
+    // position is re-sent every 10 seconds as a "still here" signal: the dealer then sees "Live now", not "last seen 5 min ago".
+    let lastPos = null;
+    let sentAt = 0;
+    const send = () => {
+      if (!lastPos) return;
+      sentAt = Date.now();
+      pushSosLocation(id, lastPos);
+    };
     const watch = navigator.geolocation.watchPosition(
       (p) => {
-        const t = Date.now();
-        if (t - last < 8000) return; // at most one update every 8 seconds
-        last = t;
-        pushSosLocation(id, { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy });
+        lastPos = { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy };
+        if (Date.now() - sentAt >= 8000) send();
       },
       () => {},
       { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 },
     );
-    return () => navigator.geolocation.clearWatch(watch);
+    const beat = setInterval(send, 10000);
+    return () => {
+      navigator.geolocation.clearWatch(watch);
+      clearInterval(beat);
+    };
   }, [id]);
 
   return null;

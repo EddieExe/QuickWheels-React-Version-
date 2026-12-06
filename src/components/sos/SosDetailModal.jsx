@@ -7,10 +7,11 @@ import { collection, getDocs } from "firebase/firestore";
 import { db } from "../../firebase";
 import { useAuth } from "../../context/AuthContext";
 import {
-  SOS_STATUS, NEXT_ACTION, isSosActive, subscribeSosRequest, updateSosStatus, addSosNote, elapsedSeconds, formatElapsed, formatAgo, toDate,
+  SOS_STATUS, NEXT_ACTION, isSosActive, subscribeSosRequest, updateSosStatus, addSosNote, sendSosMessage, QUICK_REPLIES, messagesOf, problemLabel, PROBLEM_TYPES, elapsedSeconds, formatElapsed, formatAgo, toDate,
   telHref, smsHref, whatsappHref, mapsHref, directionsHref, embedSrc, hasLocation, locationFreshness,
 } from "../../utils/sosUtils";
 import SosCard, { ActionLink, FONT, useTick } from "./SosCard";
+import SosThread from "./SosThread";
 
 const box = { background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: "14px", padding: "14px 16px", marginBottom: "12px" };
 const h = { margin: "0 0 10px", fontSize: "11px", fontWeight: 800, letterSpacing: "0.1em", color: "rgba(255,255,255,0.45)", textTransform: "uppercase" };
@@ -53,6 +54,8 @@ export default function SosDetailModal({ request, dealerId, role: roleProp, onCl
   const [provName, setProvName] = useState("");
   const [provPhone, setProvPhone] = useState("");
   const [confirmFalse, setConfirmFalse] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [sending, setSending] = useState(false);
   const now = useTick(5000);
 
   useEffect(() => {
@@ -101,6 +104,12 @@ export default function SosDetailModal({ request, dealerId, role: roleProp, onCl
     return run(next.to, note.trim() || next.note, { provider });
   };
   const needNote = note.trim().length < 3;
+  const send = async () => {
+    setSending(true); setErr("");
+    const res = await sendSosMessage(r.id, msg, actor);
+    setSending(false);
+    if (res.success) setMsg(""); else setErr(res.error || "Could not send the message.");
+  };
   const pickProvider = (id) => { const p = providers.find((x) => x.id === id); setProvName(p ? p.name : ""); setProvPhone(p ? p.phone || "" : ""); };
 
   const ui = (
@@ -115,6 +124,7 @@ export default function SosDetailModal({ request, dealerId, role: roleProp, onCl
           </div>
           <span style={{ padding: "4px 12px", borderRadius: "20px", fontSize: "11px", fontWeight: 800, color: meta.color, border: `1px solid ${meta.color}66`, background: `${meta.color}1f` }}>{meta.label}</span>
           {active && <span style={{ fontWeight: 800, fontSize: "13px" }}>{"\u23F1"} {formatElapsed(since)}</span>}
+          {r.problemType && <span style={{ padding: "4px 12px", borderRadius: "20px", fontSize: "11px", fontWeight: 800, color: "#fecaca", border: "1px solid rgba(239,68,68,0.5)", background: "rgba(239,68,68,0.15)" }}>{(PROBLEM_TYPES.find((x) => x.id === r.problemType) || {}).icon} {problemLabel(r.problemType)}</span>}
           {r.escalationLevel > 0 && active && <span style={{ padding: "3px 10px", borderRadius: "20px", fontSize: "10px", fontWeight: 800, color: "#fbbf24", border: "1px solid rgba(251,191,36,0.5)" }}>ESCALATED</span>}
           <button onClick={onClose} aria-label="Close" style={{ marginLeft: "auto", background: "rgba(255,255,255,0.08)", border: "none", color: "#fff", width: "36px", height: "36px", borderRadius: "10px", fontSize: "18px", cursor: "pointer" }}>{"\u2715"}</button>
         </div>
@@ -185,6 +195,25 @@ export default function SosDetailModal({ request, dealerId, role: roleProp, onCl
           <ActionLink href="tel:1800-123-9999" tone="purple">QuickWheels support</ActionLink>
         </div>
 
+        {/* messages: the customer SEES these (notes below are internal) */}
+        <div style={box}>
+          <p style={h}>Messages with the customer</p>
+          <SosThread messages={messagesOf(r)} me={role} now={now} empty="The customer has not written anything yet. Send a message: they get it on their phone at once." />
+          {active && (
+            <>
+              <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: "8px" }}>
+                {QUICK_REPLIES.map((q) => (
+                  <button key={q} onClick={() => setMsg(q)} style={{ padding: "6px 10px", borderRadius: "16px", border: "1px solid rgba(255,255,255,0.15)", background: "rgba(255,255,255,0.04)", color: "rgba(255,255,255,0.75)", fontFamily: FONT, fontSize: "11px", cursor: "pointer", textAlign: "left" }}>{q.length > 46 ? `${q.slice(0, 46)}...` : q}</button>
+                ))}
+              </div>
+              <div style={{ display: "flex", gap: "8px" }}>
+                <textarea value={msg} onChange={(e) => setMsg(e.target.value)} placeholder="Message to the customer (they will see it)" rows={2} style={{ flex: 1, boxSizing: "border-box", padding: "10px", borderRadius: "10px", background: "#15152a", color: "#fff", border: "1px solid rgba(255,255,255,0.15)", fontFamily: FONT, resize: "vertical" }} />
+                <button disabled={sending || !msg.trim()} onClick={send} style={btn("linear-gradient(135deg, #7c3aed, #4f46e5)", "#fff", sending || !msg.trim())}>{sending ? "Sending..." : "Send"}</button>
+              </div>
+            </>
+          )}
+        </div>
+
         {/* actions */}
         <div style={{ ...box, borderColor: active ? "rgba(239,68,68,0.35)" : "rgba(255,255,255,0.08)" }}>
           <p style={h}>{active ? "Respond" : "Closed"}</p>
@@ -206,7 +235,7 @@ export default function SosDetailModal({ request, dealerId, role: roleProp, onCl
               <input value={provPhone} onChange={(e) => setProvPhone(e.target.value)} placeholder="Their phone" style={{ padding: "10px", borderRadius: "10px", background: "#15152a", color: "#fff", border: "1px solid rgba(255,255,255,0.15)", fontFamily: FONT }} />
             </div>
           )}
-          <textarea value={note} onChange={(e) => setNote(e.target.value)} placeholder={active ? "Add a note (optional for the next step, required to resolve early or close as false alarm)" : "Add a note"} rows={2} style={{ width: "100%", boxSizing: "border-box", padding: "10px", borderRadius: "10px", background: "#15152a", color: "#fff", border: "1px solid rgba(255,255,255,0.15)", fontFamily: FONT, resize: "vertical", marginBottom: "10px" }} />
+          <textarea value={note} onChange={(e) => setNote(e.target.value)} placeholder={active ? "Internal note (only staff see it; required to resolve early or close as false alarm)" : "Internal note (only staff see it)"} rows={2} style={{ width: "100%", boxSizing: "border-box", padding: "10px", borderRadius: "10px", background: "#15152a", color: "#fff", border: "1px solid rgba(255,255,255,0.15)", fontFamily: FONT, resize: "vertical", marginBottom: "10px" }} />
           {err && <div style={{ color: "#fca5a5", fontSize: "12px", fontWeight: 700, marginBottom: "8px" }}>{err}</div>}
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
             {active && next && <button disabled={busy} onClick={doNext} style={btn("linear-gradient(135deg, #dc2626, #991b1b)", "#fff", busy)}>{busy ? "Saving..." : next.label}</button>}

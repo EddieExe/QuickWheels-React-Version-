@@ -16,6 +16,7 @@ import {
 import "../styles/home.css";
 import "../styles/dealer.css";
 import { subscribeToPendingAssistance } from "../utils/assistanceUtils";
+import SosAttentionTray from "../components/sos/SosAttentionTray";
 import ColorSpots from "../components/ColorSpots";
 import { db } from "../firebase";
 import { uploadToCloudinary } from "../utils/uploadImage";
@@ -8420,6 +8421,8 @@ return (
         }}
       >
         
+        {/* SOS and extension requests that still need a decision stay visible on every tab */}
+        <SosAttentionTray role="dealer" dealerId={dealerId} />
         {/* ── Header (Dealer Dashboard) ── */}
         <header className="dnav-header">
           <nav className="dnav-shell">

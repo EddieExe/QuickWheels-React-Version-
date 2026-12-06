@@ -13,6 +13,7 @@ import {
 } from '../../utils/emergencyHubService';
 import SOSButton from './SOSButton';
 import SosLiveStatus from './SosLiveStatus';
+import SosHistory from './SosHistory';
 import { subscribeUserActiveSos } from '../../utils/sosUtils';
 import EmergencyContactCard from './emergencyContactCard';
 
@@ -49,6 +50,7 @@ const labelStyle = {
 
 const TABS = [
   { id: 'sos',       icon: '🚨', label: 'SOS'      },
+  { id: 'history',   icon: '\u{1F552}', label: 'My SOS'    },
   { id: 'hospitals', icon: '🏥', label: 'Hospitals' },
   { id: 'services',  icon: '📞', label: 'Services'  },
 ];
@@ -607,7 +609,7 @@ export default function EmergencyHub({ booking, onOpenContactModal, onRouteSelec
         <div style={{ animation: 'eh-fade-in 0.2s ease' }}>
           <div style={{ marginBottom: 18, paddingTop: 4 }}>
             {activeSos ? (
-              <SosLiveStatus request={activeSos} customerName={user && (user.displayName || user.email)} />
+              <SosLiveStatus request={activeSos} customerName={user && (user.displayName || user.email)} customerEmail={user && user.email} />
             ) : (
               <SOSButton
                 onActivate={handleSOSActivation}
@@ -647,7 +649,13 @@ export default function EmergencyHub({ booking, onOpenContactModal, onRouteSelec
       {/* ══════════════════════════
           HOSPITALS TAB
       ══════════════════════════ */}
-      {activeTab === 'hospitals' && (
+      {activeTab === 'history' && (
+          <div style={{ paddingTop: 4 }}>
+            <SosHistory uid={user && user.uid} />
+          </div>
+        )}
+
+        {activeTab === 'hospitals' && (
         <div style={{ animation: 'eh-fade-in 0.2s ease' }}>
           {/* Ambulance CTA */}
           <a
