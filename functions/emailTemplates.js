@@ -151,6 +151,13 @@ const BUTTONS = {
   document_rejected: { text: "Upload New File", path: "/dealer?tab=documents" },
   data_export_ready: { text: "Download my data", path: "/profile?tab=danger" },
   account_deleted: null,
+  // roadside help: the email carries its own link (the trip with the assistance panel open) in extra.buttonPath
+  roadside_requested: { text: "Open On-Road Assistance", path: "/profile?tab=bookings" },
+  roadside_offer: { text: "Accept or decline the price", path: "/profile?tab=bookings" },
+  roadside_finished: { text: "Review the charges", path: "/profile?tab=bookings" },
+  roadside_charges_confirmed: { text: "View my booking", path: "/profile?tab=bookings" },
+  roadside_staff_new: { text: "Open the request", path: "/dealer?tab=assistance" }, // the real link comes with the email (dealer or admin page)
+  roadside_staff_unanswered: { text: "Answer the request", path: "/dealer?tab=assistance" },
 };
 const DEFAULT_BUTTON = { text: "📱 View My Bookings", path: "/profile?tab=bookings" };
 function buttonFor(type) {

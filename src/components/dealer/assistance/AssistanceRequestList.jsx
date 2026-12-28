@@ -4,6 +4,7 @@ import { subscribeToPendingAssistance, REQUEST_STATUS, STATUS_META } from "../..
 import SosCard from "../../sos/SosCard";
 import { renderIcon } from "../../../utils/iconRenderer";
 import { ASSISTANCE_SERVICES } from "../../../utils/assistanceService";
+import { subscribeResolvedRequests } from "../../../utils/roadsideFlow";
 
 const T = {
   cyan: "#4ce3f7",
@@ -18,6 +19,7 @@ export default function AssistanceRequestList({ dealerId, onSelectRequest }) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [filter, setFilter] = useState("all");
+  const [resolved, setResolved] = useState([]); // finished requests: kept here for good
   
   // LIVE: the list updates by itself the moment a request arrives or changes (no refresh, no 30-second wait).
   // This matters most for an SOS: it must appear and change instantly.
@@ -31,10 +33,15 @@ export default function AssistanceRequestList({ dealerId, onSelectRequest }) {
     return () => unsub();
   }, [dealerId]);
 
+  useEffect(() => {
+    const unsub = subscribeResolvedRequests(dealerId, setResolved);
+    return () => unsub();
+  }, [dealerId]);
+
   // An SOS always comes first (oldest unanswered SOS on top), then the other requests.
-  const filteredRequests = requests
+  const filteredRequests = (filter === "resolved" ? resolved : requests)
     .filter(req => {
-      if (filter === "all") return true;
+      if (filter === "all" || filter === "resolved") return true;
       return req.status === filter;
     })
     .sort((x, y) => {
@@ -206,6 +213,7 @@ export default function AssistanceRequestList({ dealerId, onSelectRequest }) {
             { id: "all", label: "All Requests", count: requests.length },
             { id: "pending", label: "Pending", count: requests.filter(r => r.status === "pending").length },
             { id: "confirmed", label: "Confirmed", count: requests.filter(r => r.status === "confirmed").length },
+            { id: "resolved", label: "Resolved", count: resolved.length },
           ].map(tab => (
             <button
               key={tab.id}
@@ -273,8 +281,8 @@ export default function AssistanceRequestList({ dealerId, onSelectRequest }) {
               </svg>
             </div>
 
-            <h3 style={{ color: "#fff", marginBottom: "5px" }}>No Assistance Requests</h3>
-            <p style={{ color: T.textSec, fontSize: "13px" }}>All clear! No pending assistance needed.</p>
+            <h3 style={{ color: "#fff", marginBottom: "5px" }}>{filter === "resolved" ? "No resolved requests yet" : "No Assistance Requests"}</h3>
+            <p style={{ color: T.textSec, fontSize: "13px" }}>{filter === "resolved" ? "Finished requests are saved here with all their details." : "All clear! No pending assistance needed."}</p>
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
@@ -346,16 +354,16 @@ export default function AssistanceRequestList({ dealerId, onSelectRequest }) {
                         </span>
                       </div>
                       <p style={{ margin: 0, color: T.textSec, fontSize: "12px" }}>
-                        {request.booking?.carModel} • {request.booking?.userName || request.booking?.userEmail}
+                        {request.booking?.carModel || request.bookingInfo?.carModel} • {request.customerName || request.booking?.userName || request.booking?.userEmail || "Customer"}
                       </p>
                     </div>
                     <div className="ar-card-top-right" style={{ textAlign: "right" }}>
                       <p style={{ margin: 0, fontSize: "11px", color: T.textSec }}>
                         {request.createdAt?.toDate ? new Date(request.createdAt.toDate()).toLocaleString() : new Date(request.createdAt).toLocaleString()}
                       </p>
-                      {request.estimatedArrival && (
+                      {request.eta?.minutes && request.status !== "completed" && (
                         <p style={{ margin: "4px 0 0", fontSize: "12px", color: "#fca5a5", fontWeight: "600" }}>
-                          ETA: {request.etaMinutes} min
+                          ETA: {request.eta.minutes} min
                         </p>
                       )}
                     </div>
@@ -386,9 +394,26 @@ export default function AssistanceRequestList({ dealerId, onSelectRequest }) {
                     )}
                   </div>
                   
+                  {request.status === "completed" ? (
+                    <div>
+                      {request.completion?.helpProvided && (
+                        <p style={{ margin: "0 0 8px", fontSize: "12px", color: "#fff", lineHeight: 1.5 }}>
+                          <span style={{ color: T.green, fontWeight: 700 }}>Help provided: </span>{request.completion.helpProvided}
+                        </p>
+                      )}
+                      <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", fontSize: "12px" }}>
+                        <span style={{ color: T.green, fontWeight: 700 }}>✅ Resolved{request.completion?.completedAt ? ` · ${new Date(request.completion.completedAt).toLocaleString()}` : ""}</span>
+                        <span style={{ color: "#fff", fontWeight: 700 }}>
+                          {request.charges ? (request.charges.total > 0 ? `₹${request.charges.total}` : "Free") : ""}
+                          {request.charges?.status === "disputed" ? " · disputed" : request.charges?.status === "accepted" ? " · accepted" : request.charges?.status === "waiting_customer" ? " · waiting for customer" : ""}
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
                   <div style={{ fontSize: "12px", color: priority.color }}>
                     {request.status === "pending" ? "⏳ Awaiting your action" : "✅ Service provider assigned"}
                   </div>
+                  )}
                 </div>
               );
             })}

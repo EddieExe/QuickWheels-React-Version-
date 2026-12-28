@@ -63,6 +63,7 @@ import VehicleStatusBoard from "../components/dealer/vehicleStatus/VehicleStatus
 import AssistanceRequestList from "../components/dealer/assistance/AssistanceRequestList";
 import AssistanceDetailModal from "../components/dealer/assistance/AssistanceDetailModal";
 import ServiceProviderManager from "../components/dealer/assistance/ServiceProviderManager";
+import RoadsidePricesPanel from "../components/dealer/assistance/RoadsidePricesPanel";
 import DealerNotificationCenter from "../components/dealer/notifications/DealerNotificationCenter";
 import { dealerTabFor } from "../utils/notificationLinks";
 import { focusBookingSoon } from "../utils/focusBooking";
@@ -1205,6 +1206,7 @@ function BookingCard({
                 ["Damage", booking.extraCharges.damages],
                 ["Cleaning", booking.extraCharges.cleaning],
                 ["Late Return", booking.extraCharges.lateReturn], ["Extension", booking.extraCharges.extension],
+                ["Roadside Help", booking.extraCharges.roadside],
               ].filter(([, amt]) => amt > 0).map(([label, amt]) => (
                 <span key={label} style={{ padding: "2px 9px", borderRadius: "20px", fontSize: "10px", fontWeight: "600", color: "#f59e0b", background: "rgba(245,158,11,0.1)", border: "1px solid rgba(245,158,11,0.2)" }}>
                   {label}: {moneyFrom(amt, booking, { decimals: 2, fixed: true })}
@@ -12188,6 +12190,16 @@ return (
                             </svg>
                           )
                         },
+                        {
+                          id: "prices",
+                          name: "Roadside Prices",
+                          icon: (color) => (
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" />
+                              <line x1="7" y1="7" x2="7.01" y2="7" />
+                            </svg>
+                          )
+                        },
                       ].map((tab) => {
                         const isActive = selectedView === tab.id;
                         const currentIconColor = isActive ? "#fff" : "rgba(255,255,255,0.4)";
@@ -12307,6 +12319,16 @@ return (
                               </svg>
                             )
                           },
+                          {
+                            id: "prices",
+                            name: "Roadside Prices",
+                            icon: (color) => (
+                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" />
+                                <line x1="7" y1="7" x2="7.01" y2="7" />
+                              </svg>
+                            )
+                          },
                         ].map((tab) => {
                           const isActive = selectedView === tab.id;
                           const currentIconColor = isActive ? "#fff" : "rgba(255,255,255,0.4)";
@@ -12406,6 +12428,8 @@ return (
                               setShowAssistanceModal(true);
                             }}
                           />
+                        ) : selectedView === "prices" ? (
+                          <RoadsidePricesPanel dealerId={dealerId} />
                         ) : (
                           <ServiceProviderManager dealerId={dealerId} />
                         )}

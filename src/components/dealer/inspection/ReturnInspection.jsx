@@ -1,6 +1,6 @@
 // src/components/dealer/inspection/ReturnInspection.jsx
 import { useState, useEffect } from "react";
-import { doc, setDoc } from "firebase/firestore";
+import { doc, setDoc, collection, query, where, getDocs } from "firebase/firestore";
 import { db } from "../../../firebase";
 import PhotoUpload from "./PhotoUpload";
 import { getChargePolicy, getChargeWarnings, getChargeBlockers } from "../../../config/extraChargePolicy";
@@ -54,9 +54,30 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
     fuel: { charge: 0, difference: 0 },
     late: { charge: 0, daysLate: 0, hoursLate: 0 },
     extension: { charge: 0, usedDays: 0, approvedDays: 0 },
+    roadside: 0,
     totalExtraCharges: 0,
     earlyReturn: { credit: 0, unusedDays: 0 },
   });
+
+  // Roadside help the customer ACCEPTED during this trip (saved on the booking by the server, always in INR).
+  // It joins the bill only for INR bookings: for another currency we have no exchange rate for it.
+  const roadsideInr = Number(booking.roadsideCharges && booking.roadsideCharges.total) || 0;
+  const roadsideBilled = (booking.currency || "USD") === "INR" ? roadsideInr : 0;
+  const roadsideSkipped = roadsideInr > 0 && roadsideBilled === 0;
+
+  // Roadside charges still waiting for the customer (or disputed): they are NOT in the bill yet, so warn the dealer.
+  const [roadsideOpen, setRoadsideOpen] = useState({ count: 0, total: 0 });
+  useEffect(() => {
+    let alive = true;
+    getDocs(query(collection(db, "assistance_requests"), where("dealerId", "==", booking.dealerId), where("bookingInfo.bookingDocId", "==", booking.id)))
+      .then((snap) => {
+        if (!alive) return;
+        const open = snap.docs.map((d) => d.data()).filter((r) => !r.isSos && r.charges && (r.charges.status === "waiting_customer" || r.charges.status === "disputed"));
+        setRoadsideOpen({ count: open.length, total: open.reduce((s, r) => s + (Number(r.charges.total) || 0), 0) });
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [booking.id, booking.dealerId]);
 
   const steps = [
     { title: "New Damage", icon: "🔍", field: "damage" },
@@ -160,7 +181,8 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
         extension,
         damageTotal,
         cleaningFee,
-        totalExtraCharges: mileage.charge + fuel.charge + late.charge + extension.charge + damageTotal + cleaningFee,
+        roadside: roadsideBilled / (booking.exchangeRateAtBooking || 1), // canonical USD, like every other charge here
+        totalExtraCharges: mileage.charge + fuel.charge + late.charge + extension.charge + damageTotal + cleaningFee + roadsideBilled / (booking.exchangeRateAtBooking || 1),
       });
     }
   }, [formData.fuelLevel, formData.odometer, formData.cleaningCondition, damages, pickupInspection, booking]);
@@ -168,15 +190,27 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
   // Charge sanity gate: warnings must be acknowledged, implausible figures
   // (odometer typos) must be corrected. Enforced on submit as well as on Next,
   // because the step tabs let the dealer jump straight to the last step.
+  // How many days did the car really run? booking.days is only the ORIGINAL booking (for example 1 day), but a trip can
+  // be extended (+6 days) and returned late (+2 days). Using 1 day here made a normal 5,000 km trip look like
+  // "5,000 km/day" and blocked the dealer. The km allowance above uses the booked days incl. extension; the
+  // "is this odometer plausible?" check uses the days the car was really out: from pickup until now (late days count).
+  const bookedDays = Math.max(
+    policy.days,
+    Math.ceil((new Date(booking.dropoffDate) - new Date(booking.pickupDate)) / 86400000) || 1
+  );
+  const pickupMs = new Date(booking.pickupDate).getTime();
+  const elapsedDays = Number.isFinite(pickupMs) ? Math.ceil((Date.now() - pickupMs) / 86400000) : 1;
+  const sanityDays = Math.max(bookedDays, elapsedDays, 1);
+
   const chargeWarnings = getChargeWarnings({
     extraKmCharge: calculations.mileage.charge,
-    baseRental: policy.dailyRateUSD * policy.days,
+    baseRental: policy.dailyRateUSD * bookedDays,
     totalKms: calculations.mileage.totalKms || 0,
-    days: policy.days,
+    days: sanityDays,
   });
   const chargeBlockers = getChargeBlockers({
     totalKms: calculations.mileage.totalKms || 0,
-    days: policy.days,
+    days: sanityDays,
   });
   const needsAck = chargeWarnings.length > 0 && ackedOdometer !== formData.odometer;
   const chargeGateClosed = chargeBlockers.length > 0 || needsAck;
@@ -225,6 +259,7 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
         cleaning: calculations.cleaningFee,
         lateReturn: calculations.late.charge,
         extension: calculations.extension.charge,
+        roadside: calculations.roadside,
         earlyReturnCredit: calculations.earlyReturn.credit,
         total: calculations.totalExtraCharges,
         breakdown: {
@@ -305,10 +340,11 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
         cleaning: round2(calculations.cleaningFee * fxRate),
         lateReturn: round2(calculations.late.charge * fxRate),
         extension: round2(calculations.extension.charge * fxRate),
+        roadside: round2(calculations.roadside * fxRate),
       };
       const extraChargesTotal = round2(
         convertedCharges.mileage + convertedCharges.fuel + convertedCharges.damages +
-        convertedCharges.cleaning + convertedCharges.lateReturn + convertedCharges.extension
+        convertedCharges.cleaning + convertedCharges.lateReturn + convertedCharges.extension + convertedCharges.roadside
       );
       // driver_arrived → return_inspected, through the validated transition
       // (the old code wrote the flags with a raw updateDoc and left the status
@@ -328,6 +364,8 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
             earlyReturnCredit: earlyCreditConverted,
             earlyReturnUnusedDays: calculations.earlyReturn.unusedDays,
             exchangeRateAtCharge: fxRate,
+            // the day counts the verification screen prints ("6 of 6 day(s) used"); it showed "? of ?" without this
+            breakdown: extraCharges.breakdown,
           },
           extraChargesBreakdown: { ...convertedCharges, earlyReturnCredit: earlyCreditConverted },
         },
@@ -595,6 +633,27 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
                 </div>
               </div>
               
+              {calculations.roadside > 0 && (
+                <div style={{ marginBottom: "15px", paddingBottom: "15px", borderBottom: "1px solid rgba(255,255,255,.1)" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <span>Roadside help (accepted by the customer)</span>
+                    <span style={{ color: T.orange }}>{fmt(calculations.roadside)}</span>
+                  </div>
+                </div>
+              )}
+
+              {roadsideSkipped && (
+                <div style={{ marginBottom: "15px", padding: "10px 12px", borderRadius: "10px", background: "rgba(245,158,11,.08)", border: "1px solid rgba(245,158,11,.25)", color: "#f59e0b", fontSize: "12px" }}>
+                  Roadside help of ₹{roadsideInr.toLocaleString("en-IN")} is not in this bill, because this booking is not in INR. Settle it with the customer separately.
+                </div>
+              )}
+
+              {roadsideOpen.count > 0 && (
+                <div style={{ marginBottom: "15px", padding: "10px 12px", borderRadius: "10px", background: "rgba(239,68,68,.08)", border: "1px solid rgba(239,68,68,.25)", color: "#fca5a5", fontSize: "12px" }}>
+                  {roadsideOpen.count} roadside charge{roadsideOpen.count !== 1 ? "s" : ""} (₹{roadsideOpen.total.toLocaleString("en-IN")}) {roadsideOpen.count !== 1 ? "are" : "is"} still waiting for the customer or disputed, so {roadsideOpen.count !== 1 ? "they are" : "it is"} NOT in this bill yet.
+                </div>
+              )}
+
               <div style={{ marginTop: "15px" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", fontSize: "18px", fontWeight: "800" }}>
                   <span style={{ color: T.cyan }}>Total Extra Charges</span>

@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
-import { STATUS_META, calculateETADisplay } from '../../utils/assistanceService';
+import { STATUS_META } from '../../utils/assistanceService';
+import { etaLeft } from '../../utils/roadsideFlow';
 import { renderIcon } from '../../utils/iconRenderer';
 
 /**
@@ -16,10 +17,20 @@ import { renderIcon } from '../../utils/iconRenderer';
  * - Progress bar fills smoothly to 100 on completed without visual glitch
  * - calculateETADisplay return value guarded (can return null)
  */
-export default function ServiceStatus({ request, onCancel, loading }) {
-  const [eta, setEta] = useState('');
+// Text for the arrival time the dealer set ('' when none was set).
+function etaText(req) {
+  const left = etaLeft(req && req.eta);
+  if (!left) return '';
+  const clock = left.arrivalAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return left.minutes > 0 ? `about ${left.minutes} min (around ${clock})` : 'any moment now';
+}
+
+export default function ServiceStatus({ request, onCancel, onDone, onAnswerOffer, onAnswerCharges, answering, loading }) {
+  const [eta, setEta] = useState(() => etaText(request));
   const [progress, setProgress] = useState(0);
   const [stuckPending, setStuckPending] = useState(false);
+  const [disputing, setDisputing] = useState(false);
+  const [reason, setReason] = useState('');
   const requestRef = useRef(request);
 
   // Keep ref current so interval always sees latest props
@@ -35,7 +46,7 @@ export default function ServiceStatus({ request, onCancel, loading }) {
     }, 30000);
 
     return () => clearInterval(interval);
-  }, [request?.status, request?.createdAt]);
+  }, [request?.status, request?.createdAt, request?.eta?.minutes, request?.eta?.setAt]);
 
   // Check if stuck on pending > 5 minutes
   useEffect(() => {
@@ -67,11 +78,8 @@ export default function ServiceStatus({ request, onCancel, loading }) {
   function computeDisplayValues(req) {
     if (!req) return;
 
-    // ETA
-    if (req.createdAt && req.etaMinutes) {
-      const display = calculateETADisplay(req.createdAt, req.etaMinutes);
-      setEta(display || '');
-    }
+    // ETA: only the time the DEALER set (it changes live when the dealer updates it)
+    setEta(etaText(req));
 
     // Progress (0–100)
     const statusOrder = ['pending', 'confirmed', 'dispatched', 'en_route', 'arrived', 'in_progress', 'completed'];
@@ -124,17 +132,22 @@ export default function ServiceStatus({ request, onCancel, loading }) {
           border: `1px solid ${statusMeta.color}28`,
           borderRadius: '20px',
         }}>
-          <span style={{ fontSize: '13px' }}>{statusMeta.icon}</span>
+          <span style={{ fontSize: '13px', display: 'inline-flex' }}>{typeof statusMeta.icon === 'string' ? statusMeta.icon : renderIcon(statusMeta.icon, 14, statusMeta.color)}</span>
           <span style={{ color: statusMeta.color, fontSize: '12px', fontWeight: '700' }}>
             {statusMeta.label}
           </span>
         </div>
 
-        {/* ETA */}
+        {/* ETA (set by the dealer) */}
         {eta && request?.status !== 'completed' && request?.status !== 'cancelled' && (
           <p style={{ color: 'rgba(255,255,255,0.45)', fontSize: '12px', margin: '10px 0 0' }}>
-            ⏱ Estimated arrival:{' '}
+            ⏱ Arriving in:{' '}
             <strong style={{ color: '#fff' }}>{eta}</strong>
+          </p>
+        )}
+        {!eta && ['pending', 'confirmed'].includes(request?.status) && (
+          <p style={{ color: 'rgba(255,255,255,0.4)', fontSize: '12px', margin: '10px 0 0' }}>
+            ⏱ The dealer will tell you the arrival time soon.
           </p>
         )}
 
@@ -161,6 +174,141 @@ export default function ServiceStatus({ request, onCancel, loading }) {
           }} />
         </div>
       </div>
+
+      {/* Who is coming */}
+      {request?.assignedProvider && request?.status !== 'cancelled' && (
+        <div style={{
+          padding: '12px 14px', marginBottom: '14px', borderRadius: '12px',
+          background: 'rgba(34,197,94,0.07)', border: '1px solid rgba(34,197,94,0.2)',
+          display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px',
+        }}>
+          <div>
+            <div style={{ color: 'rgba(255,255,255,0.45)', fontSize: '10px', fontWeight: '700', letterSpacing: '1px' }}>
+              {request.assignedProvider.kind === 'local_provider' ? 'NEARBY PROVIDER' : 'HELPING YOU'}
+            </div>
+            <div style={{ color: '#fff', fontWeight: '700', fontSize: '14px', marginTop: '2px' }}>{request.assignedProvider.name}</div>
+          </div>
+          {request.assignedProvider.phone ? (
+            <a href={`tel:${request.assignedProvider.phone}`} style={{
+              padding: '8px 14px', borderRadius: '10px', background: 'rgba(34,197,94,0.14)',
+              border: '1px solid rgba(34,197,94,0.35)', color: '#22c55e', fontSize: '12px', fontWeight: '700', textDecoration: 'none',
+            }}>📞 Call</a>
+          ) : null}
+        </div>
+      )}
+
+      {/* Price offer from the dealer (the answer buttons come in the next update) */}
+      {request?.offer && request.offer.status === 'waiting_customer' && request?.status === 'pending' && (
+        <div style={{
+          padding: '14px', marginBottom: '14px', borderRadius: '14px',
+          background: 'rgba(245,158,11,0.07)', border: '1px solid rgba(245,158,11,0.25)',
+        }}>
+          <div style={{ color: '#f59e0b', fontSize: '11px', fontWeight: '800', letterSpacing: '1px', marginBottom: '6px' }}>PRICE FROM YOUR DEALER</div>
+          <div style={{ color: '#fff', fontSize: '13px', fontWeight: '700' }}>
+            {request.offer.provider?.name}{request.offer.mode === 'local_provider' ? ' (nearby provider)' : ''}
+          </div>
+          <div style={{ color: 'rgba(255,255,255,0.55)', fontSize: '12px', marginTop: '4px' }}>
+            Service ₹{request.offer.serviceCharge} + travel ₹{request.offer.travelCharge} = <strong style={{ color: '#fff' }}>₹{request.offer.total}</strong>
+            {request.offer.etaMinutes ? ` · arrives in about ${request.offer.etaMinutes} min` : ''}
+          </div>
+          {request.offer.note ? <div style={{ color: 'rgba(255,255,255,0.4)', fontSize: '11px', marginTop: '4px' }}>{request.offer.note}</div> : null}
+          {request.offerResponse ? (
+            <div style={{ color: '#f59e0b', fontSize: '12px', fontWeight: '700', marginTop: '10px' }}>⏳ Sending your answer...</div>
+          ) : (
+            <div style={{ display: 'flex', gap: '8px', marginTop: '12px' }}>
+              <button
+                disabled={answering}
+                onClick={() => onAnswerOffer && onAnswerOffer('accepted')}
+                style={{ flex: 2, padding: '11px', borderRadius: '10px', border: 'none', background: 'linear-gradient(135deg,#16a34a,#15803d)', color: '#fff', fontWeight: '700', fontSize: '13px', cursor: answering ? 'not-allowed' : 'pointer', opacity: answering ? 0.6 : 1, fontFamily: 'inherit' }}
+              >
+                Accept ₹{request.offer.total}
+              </button>
+              <button
+                disabled={answering}
+                onClick={() => onAnswerOffer && onAnswerOffer('declined')}
+                style={{ flex: 1, padding: '11px', borderRadius: '10px', border: '1px solid rgba(239,68,68,0.3)', background: 'rgba(239,68,68,0.08)', color: '#ef4444', fontWeight: '700', fontSize: '13px', cursor: answering ? 'not-allowed' : 'pointer', opacity: answering ? 0.6 : 1, fontFamily: 'inherit' }}
+              >
+                Decline
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Help provided and final charges */}
+      {request?.status === 'completed' && request?.completion && (
+        <div style={{
+          padding: '14px', marginBottom: '14px', borderRadius: '14px',
+          background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(34,197,94,0.22)',
+        }}>
+          <div style={{ color: '#22c55e', fontSize: '11px', fontWeight: '800', letterSpacing: '1px', marginBottom: '6px' }}>HELP PROVIDED</div>
+          <p style={{ color: '#fff', fontSize: '13px', margin: '0 0 10px', lineHeight: 1.5 }}>{request.completion.helpProvided}</p>
+          {(request.charges?.lines || []).map((l, i) => (
+            <div key={i} style={{ display: 'flex', justifyContent: 'space-between', color: '#fff', fontSize: '13px', padding: '3px 0' }}>
+              <span>{l.label}{l.reason ? <span style={{ color: 'rgba(255,255,255,0.4)' }}> ({l.reason})</span> : null}</span>
+              <span>₹{l.amount}</span>
+            </div>
+          ))}
+          {request.charges && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', color: '#fff', fontWeight: '700', fontSize: '14px', borderTop: '1px solid rgba(255,255,255,0.08)', marginTop: '8px', paddingTop: '8px' }}>
+              <span>Total</span><span>{request.charges.total > 0 ? `₹${request.charges.total}` : 'Free'}</span>
+            </div>
+          )}
+
+          {request.charges?.status === 'waiting_customer' && !request.chargesResponse && (
+            disputing ? (
+              <div style={{ marginTop: '12px' }}>
+                <textarea
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value.slice(0, 300))}
+                  rows={3}
+                  placeholder="Tell us briefly what is wrong with the charges"
+                  style={{ width: '100%', boxSizing: 'border-box', padding: '10px', borderRadius: '10px', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.12)', color: '#fff', fontSize: '13px', fontFamily: 'inherit', resize: 'vertical' }}
+                />
+                <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
+                  <button onClick={() => setDisputing(false)} style={{ flex: 1, padding: '10px', borderRadius: '10px', border: '1px solid rgba(255,255,255,0.15)', background: 'transparent', color: '#fff', fontSize: '13px', cursor: 'pointer', fontFamily: 'inherit' }}>Back</button>
+                  <button
+                    disabled={answering || reason.trim().length < 5}
+                    onClick={() => onAnswerCharges && onAnswerCharges('disputed', reason)}
+                    style={{ flex: 2, padding: '10px', borderRadius: '10px', border: 'none', background: reason.trim().length < 5 ? 'rgba(255,255,255,0.1)' : 'linear-gradient(135deg,#dc2626,#b91c1c)', color: '#fff', fontWeight: '700', fontSize: '13px', cursor: reason.trim().length < 5 ? 'not-allowed' : 'pointer', fontFamily: 'inherit' }}
+                  >
+                    Send dispute
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', gap: '8px', marginTop: '12px' }}>
+                <button
+                  disabled={answering}
+                  onClick={() => onAnswerCharges && onAnswerCharges('accepted')}
+                  style={{ flex: 2, padding: '11px', borderRadius: '10px', border: 'none', background: 'linear-gradient(135deg,#16a34a,#15803d)', color: '#fff', fontWeight: '700', fontSize: '13px', cursor: answering ? 'not-allowed' : 'pointer', opacity: answering ? 0.6 : 1, fontFamily: 'inherit' }}
+                >
+                  Accept ₹{request.charges.total}
+                </button>
+                <button
+                  disabled={answering}
+                  onClick={() => setDisputing(true)}
+                  style={{ flex: 1, padding: '11px', borderRadius: '10px', border: '1px solid rgba(239,68,68,0.3)', background: 'rgba(239,68,68,0.08)', color: '#ef4444', fontWeight: '700', fontSize: '13px', cursor: 'pointer', fontFamily: 'inherit' }}
+                >
+                  Dispute
+                </button>
+              </div>
+            )
+          )}
+          {request.charges?.status === 'waiting_customer' && request.chargesResponse && (
+            <div style={{ color: '#f59e0b', fontSize: '12px', fontWeight: '700', marginTop: '10px' }}>⏳ Sending your answer...</div>
+          )}
+          {request.charges?.status === 'accepted' && (
+            <div style={{ color: '#22c55e', fontSize: '12px', fontWeight: '700', marginTop: '10px' }}>✅ You accepted. The charges are added to your booking.</div>
+          )}
+          {request.charges?.status === 'disputed' && (
+            <div style={{ color: '#f59e0b', fontSize: '12px', fontWeight: '700', marginTop: '10px' }}>⚠️ You disputed the charges. QuickWheels will review them.</div>
+          )}
+          {request.charges?.status === 'waived' && (
+            <div style={{ color: '#22c55e', fontSize: '12px', fontWeight: '700', marginTop: '10px' }}>✅ The charges were waived. You pay nothing.</div>
+          )}
+        </div>
+      )}
 
       {/* Timeline */}
       <div style={{ marginBottom: '14px' }}>
@@ -235,6 +383,20 @@ export default function ServiceStatus({ request, onCancel, loading }) {
             Call QuickWheels Support ↗
           </a>
         </div>
+      )}
+
+      {/* Back to the service list once the request is over */}
+      {!canCancel && onDone && (
+        <button
+          onClick={onDone}
+          style={{
+            width: '100%', padding: '12px', borderRadius: '10px', marginBottom: '10px',
+            border: '1px solid rgba(255,255,255,0.15)', background: 'rgba(255,255,255,0.05)',
+            color: '#fff', fontWeight: '600', fontSize: '13px', cursor: 'pointer', fontFamily: 'inherit',
+          }}
+        >
+          Request another service
+        </button>
       )}
 
       {/* Cancel button */}

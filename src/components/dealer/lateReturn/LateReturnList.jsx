@@ -85,11 +85,11 @@ export default function LateReturnList({ dealerId }) {
 
   const handleSendReminder = async (booking) => {
     setBusy((p) => ({ ...p, [booking.id]: true }));
-    const ok = await sendLateReturnNotification(booking, booking.lateInfo);
+    const res = await sendLateReturnNotification(booking);
     setBusy((p) => ({ ...p, [booking.id]: false }));
     setMsg((p) => ({
       ...p,
-      [booking.id]: ok ? `Reminder sent to ${booking.userEmail}` : "Could not send the reminder. Try again.",
+      [booking.id]: res.success ? `Reminder sent to ${res.to || booking.userEmail}` : res.error,
     }));
   };
 

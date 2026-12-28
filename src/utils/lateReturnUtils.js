@@ -1,9 +1,8 @@
 // src/utils/lateReturnUtils.js
 import { collection, query, where, getDocs } from "firebase/firestore";
 import { getFunctions, httpsCallable } from "firebase/functions";
-import emailjs from "@emailjs/browser";
 import { db } from "../firebase";
-import { calculateLateReturnPenalty, resolveExpectedReturn, PAYMENT_CONFIG } from "../config/paymentConfig";
+import { calculateLateReturnPenalty, resolveExpectedReturn } from "../config/paymentConfig";
 import {
   deriveDailyRate,
   calculateExtensionCost,
@@ -106,41 +105,18 @@ export const formatDelay = (hours) => {
 };
 
 /**
- * Send a late-return reminder email to the customer.
- * The email stays in the currency the customer paid in.
+ * Send a late-return reminder to the customer (email + bell notice). It runs on the server (sendLateReturnReminder),
+ * which checks that the caller is this booking's dealer or an admin and that the trip is really late.
+ * Returns { success: true, to } or { success: false, error } with a message that can be shown to the dealer.
  */
-export const sendLateReturnNotification = async (booking, lateInfo) => {
-  const SERVICE_ID = "service_crw994k";
-  const TEMPLATE_ID = "template_late_return";
-  const PUBLIC_KEY = "TJIFq6s5ghB-Qg91W";
-
-  const rate = booking.exchangeRateAtBooking || 1;
-  const symbol = booking.currencySymbol || "$";
-  const feeText = lateInfo.inGrace || !(lateInfo.penaltyUsd > 0)
-    ? "None yet (grace period)"
-    : `${symbol}${Math.round(lateInfo.penaltyUsd * rate).toLocaleString()} so far`;
-
+export const sendLateReturnNotification = async (booking) => {
   try {
-    await emailjs.send(
-      SERVICE_ID,
-      TEMPLATE_ID,
-      {
-        to_email: booking.userEmail,
-        to_name: booking.userName || "Customer",
-        booking_id: booking.bookingId,
-        car_model: booking.carModel,
-        delay_hours: formatDelay(lateInfo.delayHours),
-        penalty_amount: feeText,
-        recommendation: lateInfo.recommendation,
-        dropoff_time: toDropoffDate(booking.dropoffDate)?.toLocaleString() || "",
-        grace_hours: PAYMENT_CONFIG.LATE_RETURN_GRACE_HOURS,
-      },
-      PUBLIC_KEY
-    );
-    return true;
+    const res = await httpsCallable(getFunctions(), "sendLateReturnReminder")({ bookingId: booking.id });
+    return { success: true, to: res.data && res.data.to };
   } catch (error) {
-    console.error("Failed to send late return notification:", error);
-    return false;
+    console.error("Failed to send late return reminder:", error);
+    const known = ["failed-precondition", "resource-exhausted", "permission-denied"].some((c) => String(error.code || "").endsWith(c));
+    return { success: false, error: known ? error.message : "Could not send the reminder. Try again." };
   }
 };
 

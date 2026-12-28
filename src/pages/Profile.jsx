@@ -37,6 +37,7 @@ import { callFunction, errorText } from "../utils/callFunction";
 import RouteToDealerButton from "../components/shared/RouteToDealerButton";
 import EmergencyContactModal from "../components/EmergencyContactModal";
 import BookingSosChip from "../components/emergency/BookingSosChip";
+import BookingRoadsideChip from "../components/assistance/BookingRoadsideChip";
 import { validatePhone, formatPhone } from "../utils/phoneValidator";
 import { getEmergencyContact } from "../utils/emergencyService";
 import {
@@ -366,6 +367,7 @@ function BookingCard({ booking, onCancelClick, onWriteReview }) {
                 ["Damage", booking.extraCharges.damages],
                 ["Cleaning", booking.extraCharges.cleaning],
                 ["Late Return", booking.extraCharges.lateReturn], ["Extension", booking.extraCharges.extension],
+                ["Roadside Help", booking.extraCharges.roadside],
               ].filter(([, amt]) => amt > 0).map(([label, amt]) => (
                 <span key={label} style={{ padding: "2px 9px", borderRadius: "20px", fontSize: "10px", fontWeight: "600", color: "#f59e0b", background: "rgba(245,158,11,0.1)", border: "1px solid rgba(245,158,11,0.2)" }}>
                   {label}: {booking.currencySymbol || "$"}{amt.toFixed(2)}
@@ -417,6 +419,8 @@ function BookingCard({ booking, onCancelClick, onWriteReview }) {
           <PaymentReceipts bookingId={booking.id} role="customer" uid={booking.userId} />
           {/* shows only when this trip had an SOS */}
           <BookingSosChip uid={booking.userId} bookingDocId={booking.id} />
+          {/* shows only when this trip had roadside help */}
+          <BookingRoadsideChip uid={booking.userId} bookingDocId={booking.id} />
           {hasReportData && (
             <button onClick={() => setShowReport(true)} style={{ padding: "6px 12px", borderRadius: "8px", cursor: "pointer", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.15)", color: "#fff", fontSize: "11px", fontWeight: "700", fontFamily: "inherit" }}>📋 Report</button>
           )}

@@ -10,6 +10,7 @@ import {
   cancelAssistanceRequest,
 } from "../../utils/assistanceUtils";
 import { renderIcon } from "../../utils/iconRenderer";
+import RoadsideRequestDetails from "../assistance/RoadsideRequestDetails";
 
 const T = {
   cyan: "#4ce3f7",
@@ -1115,6 +1116,13 @@ export default function BreakdownRequests({ bookings = [] }) {
                         })}
                       </div>
                     </div>
+
+                    {/* Everything about a roadside request: customer note and photos, price and offer, arrival time, final charges, work photos, full history */}
+                    {!r.isSos && (
+                      <div style={{ marginTop: "16px", paddingTop: "14px", borderTop: "1px solid rgba(255,255,255,0.04)" }}>
+                        <RoadsideRequestDetails request={r} dealerName={r.dealerName || (r.booking && r.booking.dealerName) || undefined} />
+                      </div>
+                    )}
 
                     {/* Admin Actions */}
                     {isActive && (

@@ -142,12 +142,32 @@ service cloud.firestore {
     // A customer may update their OWN booking only to cancel it or to let the scheduler-type moves happen.
     // Money, identity, dates and dealer-recorded evidence are read-only for the customer.
     // Deny-list of protected fields: new sensitive fields must be added here.
+    // ROADSIDE PRICES (helper): a price list may only hold the 6 known services, each with a sane price.
+    function roadsideItemOk(m, k) {
+      return !(k in m) || (
+        m[k] is map &&
+        m[k].keys().hasOnly(['price', 'perKm', 'freeKm']) &&
+        m[k].keys().hasAll(['price']) &&
+        m[k].price is number && m[k].price >= 0 && m[k].price <= 50000 &&
+        m[k].get('perKm', 0) is number && m[k].get('perKm', 0) >= 0 && m[k].get('perKm', 0) <= 500 &&
+        m[k].get('freeKm', 0) is number && m[k].get('freeKm', 0) >= 0 && m[k].get('freeKm', 0) <= 200
+      );
+    }
+
+    function roadsidePricesOk(m) {
+      return m is map && m.size() > 0 &&
+        m.keys().hasOnly(['flat_tire', 'battery_jumpstart', 'fuel_delivery', 'lockout', 'mechanical', 'towing']) &&
+        roadsideItemOk(m, 'flat_tire') && roadsideItemOk(m, 'battery_jumpstart') &&
+        roadsideItemOk(m, 'fuel_delivery') && roadsideItemOk(m, 'lockout') &&
+        roadsideItemOk(m, 'mechanical') && roadsideItemOk(m, 'towing');
+    }
+
     function customerProtectedBookingKeys() {
       return [
         // amounts, currency, deposit and settlement
         "total", "totalDisplayed", "carTotal", "addonsTotal", "addons", "days",
         "currency", "currencySymbol", "exchangeRateAtBooking", "baseCurrency",
-        "securityDeposit", "extraCharges", "extraChargesBreakdown",
+        "securityDeposit", "extraCharges", "extraChargesBreakdown", "roadsideCharges", "roadsideChargesUpdatedAt",
         "depositReleased", "depositDeducted", "remainingBalanceDue", "finalAmount",
         "balanceSettled", "balanceSettledAt", "balanceCollected",
         // no-show and late-return penalties are applied by the backend or by dealers/admins only
@@ -655,10 +675,22 @@ service cloud.firestore {
         (isDealerApproved() && resource.data.dealerId == getDealerId())
       );
 
+      // A customer may only cancel, or answer the dealer's price offer / final charges ("offerResponse", "chargesResponse").
+      // The money fields (offer, charges, agreed, assignedProvider) can only be written by the dealer or the admin.
+      // An SOS keeps its old rule: the customer updates it freely (live location, resolve).
       allow update: if request.auth != null && (
         isAdmin() ||
-        request.auth.uid == resource.data.userId ||
-        (isDealerApproved() && resource.data.dealerId == getDealerId())
+        (isDealerApproved() && resource.data.dealerId == getDealerId()) ||
+        (
+          request.auth.uid == resource.data.userId &&
+          (
+            resource.data.get('isSos', false) == true ||
+            (
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'statusHistory', 'updatedAt', 'offerResponse', 'chargesResponse']) &&
+              (request.resource.data.get('status', '') == resource.data.get('status', '') || request.resource.data.get('status', '') == 'cancelled')
+            )
+          )
+        )
       );
 
       allow delete: if isAdmin();
@@ -668,6 +700,39 @@ service cloud.firestore {
     // ══════════════════════════════════════════
     // EMERGENCY CONTACTS
     // ══════════════════════════════════════════
+    // ══════════════════════════════════════════
+    // ROADSIDE PRICE LISTS: one document per dealer (document id = dealer id).
+    // The dealer can only write a NEW price list into "pending". Only an admin can move prices into "approved",
+    // so a dealer can never put a too-high price live without the admin saying yes.
+    // Any signed-in person may read (customers need the approved prices to see a quote).
+    // ══════════════════════════════════════════
+    match /roadside_prices/{dealerId} {
+      allow read: if request.auth != null;
+
+      allow create: if request.auth != null && (
+        isAdmin() ||
+        (
+          isOwnerOfDealer(dealerId) &&
+          request.resource.data.keys().hasOnly(['dealerId', 'pending', 'pendingStatus', 'pendingAt', 'updatedAt']) &&
+          request.resource.data.dealerId == dealerId &&
+          request.resource.data.pendingStatus == 'pending' &&
+          roadsidePricesOk(request.resource.data.pending)
+        )
+      );
+
+      allow update: if request.auth != null && (
+        isAdmin() ||
+        (
+          isOwnerOfDealer(dealerId) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pending', 'pendingStatus', 'pendingAt', 'updatedAt', 'rejectReason']) &&
+          request.resource.data.pendingStatus == 'pending' &&
+          roadsidePricesOk(request.resource.data.pending)
+        )
+      );
+
+      allow delete: if false;
+    }
+
     match /emergency_contacts/{contactUserId} {
       allow list: if request.auth != null && isAdmin();
       allow read: if request.auth != null && (

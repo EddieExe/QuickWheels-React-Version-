@@ -23,10 +23,13 @@ import { startStatusScheduler } from "./services/statusScheduler"; // Import the
 import CustomerNotificationRing from "./components/notifications/CustomerNotificationRing";
 import PushPrompt from "./components/notifications/PushPrompt";
 import DealerPaymentsBanner from "./components/shared/DealerPaymentsBanner";
+import RoadsideStatusBanner from "./components/assistance/RoadsideStatusBanner";
 import "./utils/installApp"; // starts listening for the browser's "install this app" event as early as possible
 
 // The big screens (admin, dealer, trip dashboard, profile ...) are downloaded only when someone opens them,
 // so the first page load is much lighter.
+// The "needs attention" cards for dealers and admins on every page (the dashboards mount their own copy).
+const SosAttentionTray = lazy(() => import("./components/sos/SosAttentionTray"));
 const Profile = lazy(() => import("./pages/Profile"));
 const Admin = lazy(() => import("./pages/Admin"));
 const DealerDashboard = lazy(() => import("./pages/DealerDashboard"));
@@ -42,8 +45,12 @@ const CancellationPage = lazy(() => import("./pages/LegalPages").then((m) => ({ 
 const RUN_BROWSER_SCHEDULER = false;
 
 function AppContent() {
-  const { user } = useAuth();
+  const { user, isAdmin, isDealer, dealerData } = useAuth();
   const location = useLocation();
+
+  // Who gets the "needs attention" cards outside their dashboards: an admin, or a dealer with a dealership.
+  const onDashboard = location.pathname.startsWith("/admin") || location.pathname.startsWith("/dealer");
+  const trayRole = isAdmin ? "admin" : isDealer && dealerData && dealerData.id ? "dealer" : null;
 
   // Start status scheduler when user is logged in
   useEffect(() => {
@@ -61,6 +68,14 @@ function AppContent() {
       {user && <PushPrompt key={user.uid} />}
       {/* dealers: "Online payments are not set up" when no working Razorpay account is connected */}
       {user && <DealerPaymentsBanner key={user.uid} />}
+      {/* customers: a roadside request that needs an answer or is on its way, on every page */}
+      {user && <RoadsideStatusBanner key={user.uid} />}
+      {/* admins and dealers: unanswered SOS / roadside / extension requests on every page outside the dashboards */}
+      {user && trayRole && !onDashboard && (
+        <Suspense fallback={null}>
+          <SosAttentionTray key={`${user.uid}-${trayRole}`} role={trayRole} dealerId={trayRole === "dealer" ? dealerData.id : null} />
+        </Suspense>
+      )}
       <Navbar />
       <Suspense fallback={<div style={{ padding: "140px 20px", textAlign: "center", color: "#fff" }}>Loading...</div>}>
       <Routes>

@@ -21,6 +21,12 @@ function getEmailSubject(type, booking) {
     booking_confirmed: `✅ Booking Confirmed: ${booking.carModel}`,
     pickup_2h_reminder: `⏰ Pickup in 2 Hours: ${booking.carModel}`,
     emergency_sos: `🚨 EMERGENCY — QuickWheels SOS Alert`,
+    roadside_requested: `🛠️ Roadside help requested: ${booking.carModel}`,
+    roadside_offer: `💰 Price for your roadside help: ${booking.carModel}`,
+    roadside_finished: `✅ Roadside help finished: ${booking.carModel}`,
+    roadside_charges_confirmed: `🧾 Roadside charges confirmed: ${booking.carModel}`,
+    roadside_staff_new: `🛠️ Roadside help needed${booking.carModel ? `: ${booking.carModel}` : ""}`,
+    roadside_staff_unanswered: `⏰ Roadside request still waiting${booking.carModel ? `: ${booking.carModel}` : ""}`,
     payment_received: `💳 Payment Received: ${booking.carModel}`,
     deposit_received: `💳 Deposit Received: ${booking.carModel}`,
     extension_approved: `✅ Trip Extension Approved: ${booking.carModel}`,
@@ -161,6 +167,44 @@ function buildParamsSync(type, booking, extra = {}, saved = null) {
           "Please return the vehicle on time to avoid late fees.",
       });
       break;
+
+    // Roadside help (see functions/roadsideRequests.js). extra.note = the message, extra.details = rows [{ label, value }],
+    // extra.buttonPath = the link of the trip (the On-Road Assistance panel opens). These have no booking amount / dates of their own.
+    case "roadside_requested":
+    case "roadside_offer":
+    case "roadside_finished":
+    case "roadside_charges_confirmed":
+    case "roadside_staff_new":
+    case "roadside_staff_unanswered": {
+      const look = {
+        roadside_requested: { color: HEADER_COLOR.reminder, sub: "Roadside Help Requested", icon: "🛠️", line: "We told your dealer. They will confirm who is coming and when.", bg: "#eff6ff", border: "4px solid #3b82f6" },
+        roadside_offer: { color: HEADER_COLOR.warning, sub: "Price From Your Dealer", icon: "💰", line: "Your dealer sent you a price for the help.", bg: "#fff7ed", border: "4px solid #f97316" },
+        roadside_finished: { color: HEADER_COLOR.success, sub: "Roadside Help Finished", icon: "✅", line: "Your roadside help is done.", bg: "#f0fdf4", border: "4px solid #22c55e" },
+        roadside_charges_confirmed: { color: HEADER_COLOR.brand, sub: "Roadside Charges Confirmed", icon: "🧾", line: "The roadside charges are settled.", bg: "#faf5ff", border: "4px solid #a855f7" },
+        roadside_staff_new: { color: HEADER_COLOR.warning, sub: "Roadside Help Needed", icon: "🛠️", line: "A customer needs help on the road.", bg: "#fff7ed", border: "4px solid #f97316" },
+        roadside_staff_unanswered: { color: HEADER_COLOR.warning, sub: "Roadside Request Still Waiting", icon: "⏰", line: "A customer is still waiting for an answer.", bg: "#fef2f2", border: "4px solid #ef4444" },
+      }[type];
+      Object.assign(base, {
+        header_color: look.color,
+        header_subtitle: look.sub,
+        email_icon: look.icon,
+        email_subtitle: look.line,
+        admin_message: extra.note || "",
+        admin_message_bg: look.bg,
+        admin_message_border: look.border,
+        admin_message_padding: "16px 20px",
+        admin_message_margin: "0 0 24px",
+        details_title: "Roadside help",
+        pickup: "",
+        dropoff: "",
+        date_label: "",
+        date_value: "",
+        amount_label: "",
+        total: "",
+        footer_message: "Safe travels from the QuickWheels team.",
+      });
+      break;
+    }
 
     case "late_return":
       Object.assign(base, {
