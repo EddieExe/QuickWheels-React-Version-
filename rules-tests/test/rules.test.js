@@ -73,6 +73,8 @@ async function seed() {
       put("receipts/r1", { userId: "cust1", dealerId: "dealerA" }),
       put("extensionRequests/e1", { customerId: "cust1", dealerId: "dealerA" }),
       put("assistance_requests/a1", { userId: "cust1", dealerId: "dealerA" }),
+      put("assistance_requests/a2", { userId: "cust1", dealerId: "dealerA", isSos: true, status: "active" }),
+      put("roadside_prices/dealerA", { dealerId: "dealerA", approved: { flat_tire: { price: 800 } }, pendingStatus: "approved" }),
       put("emergency_events/ev1", { userId: "cust1", status: "active" }),
       put("emergency_contacts/cust1", { phone: "1" }),
       put("payments/p1", { userId: "cust1", dealerId: "dealerA", bookingDocId: "b1", grossAmount: 100, status: "pending", paidAmount: 0 }),
@@ -266,6 +268,36 @@ fcase("cust", "allow", "ASSISTANCE: customer reads own", (db) => getDoc(D(db, "a
 fcase("cust2", "deny", "ASSISTANCE: another customer reads", (db) => getDoc(D(db, "assistance_requests/a1")));
 fcase("dealerA", "allow", "ASSISTANCE: own dealer reads", (db) => getDoc(D(db, "assistance_requests/a1")));
 fcase("dealerB", "deny", "ASSISTANCE: other dealer reads", (db) => getDoc(D(db, "assistance_requests/a1")));
+fcase("cust", "deny", "ROADSIDE: customer writes roadside charges on own booking", (db) => updateDoc(D(db, "bookings/b1"), { roadsideCharges: { total: 0, items: [] } }));
+fcase("cust", "allow", "ROADSIDE: customer cancels own request", (db) => updateDoc(D(db, "assistance_requests/a1"), { status: "cancelled" }));
+fcase("cust", "allow", "ROADSIDE: customer accepts the dealer's price offer", (db) => updateDoc(D(db, "assistance_requests/a1"), { offerResponse: { decision: "accepted" } }));
+fcase("cust", "allow", "ROADSIDE: customer answers the final charges", (db) => updateDoc(D(db, "assistance_requests/a1"), { chargesResponse: { decision: "disputed", reason: "Too much" } }));
+fcase("cust", "deny", "ROADSIDE: customer marks own request completed", (db) => updateDoc(D(db, "assistance_requests/a1"), { status: "completed" }));
+fcase("cust", "deny", "ROADSIDE: customer edits the charges", (db) => updateDoc(D(db, "assistance_requests/a1"), { charges: { total: 0, status: "accepted" } }));
+fcase("cust", "deny", "ROADSIDE: customer edits the offer price", (db) => updateDoc(D(db, "assistance_requests/a1"), { offer: { total: 1 } }));
+fcase("cust", "deny", "ROADSIDE: customer edits the agreed price", (db) => updateDoc(D(db, "assistance_requests/a1"), { agreed: { total: 0 } }));
+fcase("cust2", "deny", "ROADSIDE: another customer answers the request", (db) => updateDoc(D(db, "assistance_requests/a1"), { offerResponse: { decision: "accepted" } }));
+fcase("dealerA", "allow", "ROADSIDE: dealer sends an offer and charges", (db) => updateDoc(D(db, "assistance_requests/a1"), { offer: { status: "waiting_customer", total: 1500 }, charges: { total: 800, status: "waiting_customer" } }));
+fcase("dealerB", "deny", "ROADSIDE: another dealer sends an offer", (db) => updateDoc(D(db, "assistance_requests/a1"), { offer: { status: "waiting_customer", total: 1 } }));
+fcase("cust", "allow", "SOS: customer still updates own SOS freely", (db) => updateDoc(D(db, "assistance_requests/a2"), { lastLocation: { lat: 1, lng: 2 } }));
+const RP = (id, pending, extra = {}) => ({ dealerId: id, pendingStatus: "pending", pending, ...extra });
+const OKP = { flat_tire: { price: 800 }, towing: { price: 1500, perKm: 60, freeKm: 10 } };
+fcase("dealerB", "allow", "ROADSIDE PRICES: dealer creates own new price list (pending)", (db) => setDoc(D(db, "roadside_prices/dealerB"), RP("dealerB", OKP)));
+fcase("dealerB", "deny", "ROADSIDE PRICES: dealer tries to create it already approved", (db) => setDoc(D(db, "roadside_prices/dealerB"), RP("dealerB", OKP, { approved: OKP })));
+fcase("dealerA", "deny", "ROADSIDE PRICES: dealer writes another dealer's list", (db) => setDoc(D(db, "roadside_prices/dealerB"), RP("dealerA", OKP)));
+fcase("dealerA", "allow", "ROADSIDE PRICES: dealer sends new prices for approval (existing list)", (db) => setDoc(D(db, "roadside_prices/dealerA"), RP("dealerA", OKP), { merge: true }));
+fcase("dealerA", "deny", "ROADSIDE PRICES: dealer changes the approved prices", (db) => updateDoc(D(db, "roadside_prices/dealerA"), { approved: { flat_tire: { price: 49000 } } }));
+fcase("dealerA", "deny", "ROADSIDE PRICES: dealer approves own prices", (db) => updateDoc(D(db, "roadside_prices/dealerA"), { pendingStatus: "approved", pending: OKP }));
+fcase("dealerA", "deny", "ROADSIDE PRICES: price too high", (db) => setDoc(D(db, "roadside_prices/dealerA"), RP("dealerA", { flat_tire: { price: 60000 } }), { merge: true }));
+fcase("dealerA", "deny", "ROADSIDE PRICES: negative price", (db) => setDoc(D(db, "roadside_prices/dealerA"), RP("dealerA", { flat_tire: { price: -5 } }), { merge: true }));
+fcase("dealerA", "deny", "ROADSIDE PRICES: unknown service name", (db) => setDoc(D(db, "roadside_prices/dealerA"), RP("dealerA", { teleport: { price: 5 } }), { merge: true }));
+fcase("dealerA", "deny", "ROADSIDE PRICES: empty price list", (db) => setDoc(D(db, "roadside_prices/dealerA"), RP("dealerA", {}), { merge: true }));
+fcase("dealerA", "deny", "ROADSIDE PRICES: dealer deletes the list", (db) => deleteDoc(D(db, "roadside_prices/dealerA")));
+fcase("dealerP", "deny", "ROADSIDE PRICES: dealer still pending approval writes prices", (db) => setDoc(D(db, "roadside_prices/dP"), RP("dP", OKP)));
+fcase("cust", "deny", "ROADSIDE PRICES: customer writes prices", (db) => setDoc(D(db, "roadside_prices/dealerA"), RP("dealerA", OKP), { merge: true }));
+fcase("cust", "allow", "ROADSIDE PRICES: customer reads prices", (db) => getDoc(D(db, "roadside_prices/dealerA")));
+fcase("anon", "deny", "ROADSIDE PRICES: signed-out person reads prices", (db) => getDoc(D(db, "roadside_prices/dealerA")));
+fcase("admin", "allow", "ROADSIDE PRICES: admin approves prices", (db) => updateDoc(D(db, "roadside_prices/dealerA"), { approved: OKP, pendingStatus: "approved" }));
 fcase("cust", "allow", "SOS: create own active SOS", (db) => setDoc(D(db, "emergency_events/ev9"), { userId: "cust1", status: "active" }));
 fcase("cust", "deny", "SOS: create SOS for someone else", (db) => setDoc(D(db, "emergency_events/ev9"), { userId: "cust2", status: "active" }));
 fcase("cust", "allow", "SOS: read own", (db) => getDoc(D(db, "emergency_events/ev1")));
@@ -352,6 +384,13 @@ scase("dealerB", "deny", "PHOTOS: other dealer uploads a photo", (s) => uploadBy
 scase("cust", "deny", "PHOTOS: customer uploads a photo", (s) => uploadBytes(ref(s, u("private/bookings/b1/pickup/", "jpg")), BYTES, IMG));
 scase("dealerA", "deny", "PHOTOS: dealer uploads a non-image", (s) => uploadBytes(ref(s, u("private/bookings/b1/pickup/", "txt")), BYTES, { contentType: "text/plain" }));
 scase("dealerA", "deny", "PHOTOS: dealer overwrites an existing photo", (s) => uploadBytes(ref(s, P1), BYTES, IMG));
+scase("cust", "allow", "ROADSIDE PHOTOS: customer adds a photo of the problem to own booking", (s) => uploadBytes(ref(s, u("private/bookings/b1/assistance/customer/", "jpg")), BYTES, IMG));
+scase("cust2", "deny", "ROADSIDE PHOTOS: another customer adds a photo to someone else's booking", (s) => uploadBytes(ref(s, u("private/bookings/b1/assistance/customer/", "jpg")), BYTES, IMG));
+scase("cust", "deny", "ROADSIDE PHOTOS: customer adds a non-image", (s) => uploadBytes(ref(s, u("private/bookings/b1/assistance/customer/", "txt")), BYTES, { contentType: "text/plain" }));
+scase("cust", "deny", "ROADSIDE PHOTOS: customer writes into the dealer's work photos", (s) => uploadBytes(ref(s, u("private/bookings/b1/assistance/work/", "jpg")), BYTES, IMG));
+scase("dealerA", "allow", "ROADSIDE PHOTOS: own dealer adds work photos", (s) => uploadBytes(ref(s, u("private/bookings/b1/assistance/work/", "jpg")), BYTES, IMG));
+scase("dealerB", "deny", "ROADSIDE PHOTOS: other dealer adds work photos", (s) => uploadBytes(ref(s, u("private/bookings/b1/assistance/work/", "jpg")), BYTES, IMG));
+scase("stranger", "deny", "ROADSIDE PHOTOS: stranger adds a photo", (s) => uploadBytes(ref(s, u("private/bookings/b1/assistance/customer/", "jpg")), BYTES, IMG));
 scase("anon", "allow", "PROFILE IMAGES: public read", (s) => getBytes(ref(s, "profile-images/pic.jpg")));
 scase("stranger", "allow", "PROFILE IMAGES: signed-in user uploads an image", (s) => uploadBytes(ref(s, u("profile-images/", "jpg")), BYTES, IMG));
 scase("stranger", "deny", "PROFILE IMAGES: upload a non-image", (s) => uploadBytes(ref(s, u("profile-images/", "txt")), BYTES, { contentType: "text/plain" }));

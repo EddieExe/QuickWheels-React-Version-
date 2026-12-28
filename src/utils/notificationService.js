@@ -1,4 +1,6 @@
 /**
+ * src/utils/notificationService.js
+ * 
  * Notification Service — Production Grade
  * 
  * Features:

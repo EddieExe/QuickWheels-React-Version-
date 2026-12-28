@@ -236,6 +236,13 @@ export const generateInvoiceHTML = (booking, inspection, extraCharges) => {
             </div>
             ` : ''}
             
+            ${extraCharges?.roadside > 0 ? `
+            <div class="invoice-row">
+              <span>Roadside Help</span>
+              <span>$${extraCharges.roadside?.toFixed(2) || 0}</span>
+            </div>
+            ` : ''}
+            
             ${extraCharges?.lateReturn > 0 ? `
             <div class="invoice-row">
               <span>Late Return Fee</span>
@@ -323,6 +330,7 @@ export const sendInvoiceEmail = async (booking, extraCharges, depositRelease, re
     ["Damage Penalty", extraCharges?.damages],
     ["Cleaning Fee", extraCharges?.cleaning],
     ["Late Return Fee", extraCharges?.lateReturn],
+    ["Roadside Help", extraCharges?.roadside],
   ].filter(([, amt]) => amt > 0);
 
   let chargesHTML = `Your trip has ended and the final invoice is ready.<br/><br/>`;

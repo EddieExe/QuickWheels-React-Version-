@@ -22,6 +22,7 @@ const DEALER_TABS = {
   return_due: "lateReturns",
   sos_alert: "assistance",
   breakdown_request: "assistance",
+  roadside_update: "assistance",
   review_received: "reviews",
   documents_verified: "documents",
   documents_under_verification: "documents",
@@ -37,6 +38,9 @@ const ADMIN_SCREENS = {
   booking_event: { nav: "bookings" },
   review: { nav: "reviews" },
   sos_alert: { nav: "emergency" },
+  extension_requested: { nav: "emergency" },
+  breakdown_request: { nav: "emergency", etab: "roadside" },
+  roadside_update: { nav: "emergency", etab: "roadside" }, // roadside help requests (see roadsideRequests.js)
 };
 
 const seg = (v) => encodeURIComponent(String(v || "").slice(0, 120));
@@ -58,9 +62,9 @@ function adminLink(n) {
   // saved commission notices (written by the commission functions) open the Commission window
   if (n && typeof n.type === "string" && n.type.startsWith("commission")) return "/admin?nav=dealers&open=commission";
   const s = (n && ADMIN_SCREENS[n.type]) || { nav: "overview" };
-  const dealerId = n && n.metadata && n.metadata.dealerId;
+  const dealerId = s.nav === "emergency" ? null : n && n.metadata && n.metadata.dealerId; // the Emergency page has no per-dealer view: "&dealer=" would open the dealer's info page instead
   const booking = s.nav === "bookings" && n && n.bookingId ? `&booking=${seg(n.bookingId)}` : ""; // the screen scrolls to that booking
-  return `/admin?nav=${s.nav}${dealerId ? `&dealer=${seg(dealerId)}` : ""}${s.view ? `&view=${s.view}` : ""}${booking}`;
+  return `/admin?nav=${s.nav}${dealerId ? `&dealer=${seg(dealerId)}` : ""}${s.view ? `&view=${s.view}` : ""}${s.etab ? `&etab=${s.etab}` : ""}${booking}`;
 }
 
 module.exports = { customerLink, dealerLink, adminLink };

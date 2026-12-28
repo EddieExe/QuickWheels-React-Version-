@@ -83,13 +83,22 @@ export function buildReceiptDoc(booking) {
   const ec = b.extraCharges && typeof b.extraCharges === "object" ? b.extraCharges : null;
   if (ec) {
     [["Extra mileage", ec.mileage], ["Fuel refill", ec.fuel], ["Damage penalty", ec.damages],
-      ["Cleaning fee", ec.cleaning], ["Late return fee", ec.lateReturn], ["Trip extension", ec.extension]]
+      ["Cleaning fee", ec.cleaning], ["Late return fee", ec.lateReturn], ["Trip extension", ec.extension],
+      ["Roadside help", ec.roadside]]
       .forEach(([label, amt]) => { if (Number(amt) > 0) row(label, fmt(amt)); });
     if (Number(ec.earlyReturnCredit) > 0) {
       const d = Number(ec.earlyReturnUnusedDays) || 0;
       row(`Early-return credit${d ? ` (${d} unused day${d === 1 ? "" : "s"})` : ""}`, `- ${fmt(ec.earlyReturnCredit)}`, { color: [22, 120, 60] });
     }
     if (Number(ec.total) > 0) row("Total extra charges", fmt(ec.total), { bold: true });
+  }
+  // Roadside help the customer accepted (saved on the booking by the server). Roadside prices are always in INR.
+  // Once the return bill has been made, the roadside help is already one of the extra charges above: do not print it twice.
+  const rs = b.roadsideCharges && Number(b.roadsideCharges.total) > 0 && !(ec && Number(ec.roadside) > 0) ? b.roadsideCharges : null;
+  if (rs) {
+    const inr = (n) => `INR ${Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    (Array.isArray(rs.items) ? rs.items : []).forEach((it) => row(`Roadside help: ${it.service || "service"}`, inr(it.amount)));
+    row("Total roadside assistance", inr(rs.total), { bold: true });
   }
   if (Number(b.securityDeposit) > 0) row("Security deposit (refundable)", fmt(b.securityDeposit));
   if (b.depositReleased !== undefined && b.depositReleased !== null) row("Deposit returned to customer", fmt(b.depositReleased));

@@ -325,7 +325,7 @@ export function getCurrentLocation() {
 }
 
 // ── Create Assistance Request ────────────────────────────────
-export async function createAssistanceRequest(userId, serviceType, location, bookingInfo = null) {
+export async function createAssistanceRequest(userId, serviceType, location, bookingInfo = null, extra = null) {
   try {
     const service = ASSISTANCE_SERVICES[serviceType];
     if (!service) throw new Error(`Unknown service type: ${serviceType}`);
@@ -345,13 +345,24 @@ export async function createAssistanceRequest(userId, serviceType, location, boo
         address: location.address || 'Current Location',
         googleMapsUrl: location.googleMapsUrl || '',
       },
+      // The screen passes the whole booking: bookingId is the display text (QW-...), id is the real Firestore
+      // document id. The security rules need the real id (bookingDocId) and the booking's dealerId on the request.
       bookingInfo: bookingInfo
         ? {
             bookingId: bookingInfo.bookingId || null,
+            bookingDocId: bookingInfo.id || null,
             carModel: bookingInfo.carModel || null,
             carNumberPlate: bookingInfo.carNumberPlate || null,
           }
         : null,
+      dealerId: (bookingInfo && bookingInfo.dealerId) || null,
+      // Roadside v2: did the customer buy the add-on, and what price did the customer see and agree to.
+      hasAddon: extra && typeof extra.hasAddon === 'boolean' ? extra.hasAddon : null,
+      priceQuote: extra && extra.priceQuote ? extra.priceQuote : null,
+      customerName: (extra && extra.customerName) || null,
+      customerPhone: (extra && extra.customerPhone) || null,
+      customerNote: (extra && extra.customerNote) || null,
+      customerPhotos: extra && Array.isArray(extra.customerPhotos) ? extra.customerPhotos.filter((p) => typeof p === 'string').slice(0, 4) : [],
       etaMinutes: service.etaMinutes,
       // ISO string — readable without Firestore SDK on the receiving end
       estimatedArrival: new Date(Date.now() + service.etaMinutes * 60000).toISOString(),
@@ -388,6 +399,26 @@ export async function createAssistanceRequest(userId, serviceType, location, boo
 // ── Get Active Assistance Request ────────────────────────────
 // FIX: orderBy + limit(1) — always returns the most recent active request
 // Remove orderBy + limit, sort client-side instead (no index needed)
+// A FINISHED request whose charges the customer has not answered yet is still open for the customer: the tracking screen
+// must show it (with Accept / Dispute), otherwise the customer is stuck with a card that leads nowhere.
+async function getRequestAwaitingCharges(userId) {
+  try {
+    const snap = await getDocs(query(
+      collection(db, 'assistance_requests'),
+      where('userId', '==', userId),
+      where('charges.status', '==', 'waiting_customer')
+    ));
+    const list = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .filter((r) => !r.isSos && !r.chargesResponse)
+      .sort((x, y) => (y.createdAt?.toDate?.() ?? new Date(y.createdAt ?? 0)) - (x.createdAt?.toDate?.() ?? new Date(x.createdAt ?? 0)));
+    return list[0] || null;
+  } catch (error) {
+    console.error('Error getting request awaiting charges:', error);
+    return null;
+  }
+}
+
 export async function getActiveAssistance(userId) {
   try {
     const activeStatuses = [
@@ -404,7 +435,7 @@ export async function getActiveAssistance(userId) {
     );
 
     const snapshot = await getDocs(q);
-    if (snapshot.empty) return null;
+    if (snapshot.empty) return await getRequestAwaitingCharges(userId);
 
     // Sort client-side by createdAt descending
     // An SOS is not a roadside request: it has its own screen (Emergency Hub), so it never shows up here.
@@ -417,7 +448,7 @@ export async function getActiveAssistance(userId) {
         return tsB - tsA;
       });
 
-    return docs[0];
+    return docs[0] || await getRequestAwaitingCharges(userId);
   } catch (error) {
     console.error('Failed to fetch active assistance:', error);
     return null;

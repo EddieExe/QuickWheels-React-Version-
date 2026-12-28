@@ -2,9 +2,10 @@
 import { useState, useEffect } from "react";
 import { db } from "../../../firebase";
 import {
-  collection, addDoc, updateDoc, getDocs,
-  doc, serverTimestamp, query, orderBy,
+  collection, addDoc, updateDoc,
+  doc, serverTimestamp,
 } from "firebase/firestore";
+import { AVAILABILITY, subscribeProviders, setProviderAvailability } from "../../../utils/roadsideFlow";
 
 const T = {
   cyan: "#4ce3f7",
@@ -27,6 +28,9 @@ const EMPTY_FORM = {
   address: "",
   contactPerson: "",
   isActive: true,
+  availability: "available",
+  avgArrivalMinutes: "",
+  serviceArea: "",
 };
 
 const CATEGORY_OPTIONS = [
@@ -34,23 +38,18 @@ const CATEGORY_OPTIONS = [
   "locksmith", "mechanic", "garage", "towing_company", "wrecker",
 ];
 
-async function fetchProviders(dealerId) {
-  try {
-    const ref = collection(db, "dealers", dealerId, "serviceProviders");
-    const snap = await getDocs(query(ref, orderBy("createdAt", "desc")));
-    return snap.docs.map(d => ({ id: d.id, ...d.data() }));
-  } catch {
-    return [];
-  }
-}
-
 async function saveProvider(dealerId, formData, editingId = null) {
   try {
     const ref = collection(db, "dealers", dealerId, "serviceProviders");
+    const minutes = String(formData.avgArrivalMinutes || "").trim();
+    const data = {
+      ...formData,
+      avgArrivalMinutes: /^\d+$/.test(minutes) && Number(minutes) >= 1 && Number(minutes) <= 600 ? Number(minutes) : null,
+    };
     if (editingId) {
-      await updateDoc(doc(ref, editingId), { ...formData, updatedAt: serverTimestamp() });
+      await updateDoc(doc(ref, editingId), { ...data, updatedAt: serverTimestamp() });
     } else {
-      await addDoc(ref, { ...formData, rating: 0, createdAt: serverTimestamp() });
+      await addDoc(ref, { ...data, rating: 0, createdAt: serverTimestamp() });
     }
     return { success: true };
   } catch (err) {
@@ -66,12 +65,16 @@ export default function ServiceProviderManager({ dealerId }) {
   const [editingId, setEditingId] = useState(null);
   const [formData, setFormData] = useState(EMPTY_FORM);
 
-  useEffect(() => { loadProviders(); }, [dealerId]);
-
-  async function loadProviders() {
+  // Live list: a status change (for example "On duty" when a request is assigned) shows up right away.
+  useEffect(() => {
     setLoading(true);
-    setProviders(await fetchProviders(dealerId));
-    setLoading(false);
+    const unsub = subscribeProviders(dealerId, (list) => { setProviders(list); setLoading(false); });
+    return () => unsub();
+  }, [dealerId]);
+
+  async function changeAvailability(provider, availability) {
+    const r = await setProviderAvailability(dealerId, provider.id, availability, null);
+    if (!r.success) alert("Could not change the status: " + r.error);
   }
 
   function openAdd() {
@@ -90,6 +93,9 @@ export default function ServiceProviderManager({ dealerId }) {
       address: provider.address || "",
       contactPerson: provider.contactPerson || "",
       isActive: provider.isActive ?? true,
+      availability: provider.availability || "available",
+      avgArrivalMinutes: provider.avgArrivalMinutes != null ? String(provider.avgArrivalMinutes) : "",
+      serviceArea: provider.serviceArea || "",
     });
     setShowForm(true);
   }
@@ -120,7 +126,6 @@ export default function ServiceProviderManager({ dealerId }) {
     setSaving(false);
     if (result.success) {
       closeForm();
-      loadProviders();
     } else {
       alert("Failed to save provider: " + result.error);
     }
@@ -239,6 +244,37 @@ export default function ServiceProviderManager({ dealerId }) {
                   value={formData.contactPerson}
                   onChange={e => setFormData(f => ({ ...f, contactPerson: e.target.value }))}
                   placeholder="e.g. Rahul Sharma"
+                />
+              </div>
+              <div>
+                <label style={labelStyle}>Current Status</label>
+                <select
+                  style={inputStyle}
+                  value={formData.availability}
+                  onChange={e => setFormData(f => ({ ...f, availability: e.target.value }))}
+                >
+                  <option value="available">Available</option>
+                  <option value="on_duty">On duty (busy)</option>
+                  <option value="off_duty">Off duty</option>
+                </select>
+              </div>
+              <div>
+                <label style={labelStyle}>Usual arrival time (minutes)</label>
+                <input
+                  style={inputStyle}
+                  inputMode="numeric"
+                  value={formData.avgArrivalMinutes}
+                  onChange={e => setFormData(f => ({ ...f, avgArrivalMinutes: e.target.value }))}
+                  placeholder="e.g. 30"
+                />
+              </div>
+              <div style={{ gridColumn: "1 / -1" }}>
+                <label style={labelStyle}>Area covered</label>
+                <input
+                  style={inputStyle}
+                  value={formData.serviceArea}
+                  onChange={e => setFormData(f => ({ ...f, serviceArea: e.target.value }))}
+                  placeholder="e.g. Pune city and highway up to Lonavala"
                 />
               </div>
               <div style={{ gridColumn: "1 / -1" }}>
@@ -372,6 +408,18 @@ export default function ServiceProviderManager({ dealerId }) {
                     }}>
                       {provider.isActive ? "Active" : "Inactive"}
                     </span>
+                    {(() => {
+                      const av = AVAILABILITY[provider.availability || "available"] || AVAILABILITY.available;
+                      return (
+                        <span style={{
+                          padding: "2px 8px", borderRadius: "12px",
+                          background: `${av.color}22`, color: av.color,
+                          fontSize: "9px", fontWeight: "800", textTransform: "uppercase",
+                        }}>
+                          ● {av.label}
+                        </span>
+                      );
+                    })()}
                   </div>
                   <p style={{ margin: 0, color: T.textSec, fontSize: "12px" }}>📞 {provider.phone}</p>
                   <p style={{ margin: "3px 0 0", color: T.textSec, fontSize: "11px" }}>
@@ -379,6 +427,33 @@ export default function ServiceProviderManager({ dealerId }) {
                     {provider.contactPerson ? ` · ${provider.contactPerson}` : ""}
                     {` · ⭐ ${provider.rating ?? 0}`}
                   </p>
+                  {(provider.avgArrivalMinutes || provider.serviceArea) && (
+                    <p style={{ margin: "3px 0 0", color: T.textSec, fontSize: "11px" }}>
+                      {provider.avgArrivalMinutes ? `⏱ usually ${provider.avgArrivalMinutes} min` : ""}
+                      {provider.avgArrivalMinutes && provider.serviceArea ? " · " : ""}
+                      {provider.serviceArea ? `📍 ${provider.serviceArea}` : ""}
+                    </p>
+                  )}
+                  <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginTop: "8px" }}>
+                    {Object.entries(AVAILABILITY).map(([key, av]) => {
+                      const current = (provider.availability || "available") === key;
+                      return (
+                        <button
+                          key={key}
+                          onClick={() => !current && changeAvailability(provider, key)}
+                          style={{
+                            padding: "4px 10px", borderRadius: "999px", fontSize: "10px", fontWeight: "700",
+                            cursor: current ? "default" : "pointer", fontFamily: "Quicksand",
+                            background: current ? `${av.color}22` : "transparent",
+                            border: `1px solid ${current ? av.color : "rgba(255,255,255,.12)"}`,
+                            color: current ? av.color : "rgba(255,255,255,.45)",
+                          }}
+                        >
+                          {av.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                   {provider.categories?.length > 0 && (
                     <div style={{ display: "flex", gap: "4px", flexWrap: "wrap", marginTop: "6px" }}>
                       {provider.categories.map(c => (

@@ -33,6 +33,7 @@ const { makeDealerRazorpay } = require("./dealerRazorpay");
 const { makeDealerPrivacy } = require("./dealerPrivacy");
 const { getMessaging } = require("firebase-admin/messaging");
 const { makePush } = require("./pushNotifications");
+const { emailAllowed } = require("./notificationCategories");
 const { customerLink, dealerLink, adminLink } = require("./notificationLinks");
 const { adminBookingEvents, adminReviewEvent } = require("./adminPushEvents");
 const { planReminders, buildReminderNotice } = require("./commissionReminders");
@@ -42,6 +43,7 @@ const { makePersonalData } = require("./personalData");
 const { summarizeBookings, summarizeDealers, summarizeCommissions, summarizeHealth, buildDigest } = require("./adminDigest");
 const { cancelNotice } = require("./cancelNotice");
 const { makeSosAlerts } = require("./sosAlerts");
+const { makeRoadsideRequests } = require("./roadsideRequests");
 
 initializeApp();
 const db = getFirestore();
@@ -338,7 +340,62 @@ async function emailCustomerSafe(booking, bookingId, type, extra = {}) {
 
 // Queue an email to a DEALER (commission and document emails). The address is the dealer's own (dealers/{id}.ownerEmail).
 // Like emailCustomerSafe it can never break the real work. extra.note = the text to show; extra.paymentRef = a payment reference.
-async function emailDealerSafe(dealerId, type, extra = {}) {
+// May this person be emailed? Their email switches (Profile > Notifications) decide; an emergency (must-send) email always goes,
+// and a missing or unreadable settings record never blocks an email.
+// Whose settings? The account that owns this address; failing that (the dealer's business e-mail may differ from the login e-mail),
+// the dealer's own login account. hint = { dealerUid, dealerId } (dealer emails only).
+async function uidForStaffEmail(email, hint = {}) {
+  const plain = String(email);
+  const lower = plain.toLowerCase();
+  // The profile document (users/{email}) often has no "uid" field, so ask Firebase Authentication: it knows the uid of every e-mail.
+  // That is the uid under which the person's switches were saved (notification_prefs/{uid}).
+  try {
+    const rec = await getAuth().getUserByEmail(lower);
+    if (rec && rec.uid) return rec.uid;
+  } catch (err) {
+    // no sign-in account for this address: try the other ways below
+  }
+  for (const id of [plain, lower]) {
+    const u = await db.collection("users").doc(id).get();
+    if (u.exists && u.data().uid) return u.data().uid;
+  }
+  for (const f of [["email", lower], ["email", plain]]) {
+    const q = await db.collection("users").where(f[0], "==", f[1]).limit(1).get();
+    let uid = null;
+    q.forEach((d) => { if (!uid && d.data().uid) uid = d.data().uid; });
+    if (uid) return uid;
+  }
+  if (hint.dealerUid) return hint.dealerUid;
+  if (hint.dealerId) {
+    const q = await db.collection("users").where("dealerId", "==", hint.dealerId).limit(1).get();
+    let uid = null;
+    q.forEach((d) => { if (!uid && d.data().uid) uid = d.data().uid; });
+    if (uid) return uid;
+  }
+  return null;
+}
+
+async function staffEmailOk(email, kind, cat, type, hint = {}) {
+  try {
+    if (!cat || !email) return true;
+    const uid = await uidForStaffEmail(email, hint);
+    if (!uid) {
+      await logSystemEvent("warn", `Email switches could not be checked for ${email} (${type}): no account found for this address`, { type, kind });
+      return true;
+    }
+    const p = await db.collection("notification_prefs").doc(uid).get();
+    const ok = emailAllowed(kind, cat, type, p.exists ? p.data() : null);
+    if (!ok) await logSystemEvent("info", `Email ${type} to ${email} skipped: switched off in Profile > Notifications`, { type, kind });
+    return ok;
+  } catch (err) {
+    return true;
+  }
+}
+
+// The alert group (= email switch) of a dealer email type. Commission and document emails follow "Documents and commission".
+const dealerEmailCat = (type) => (/^(commission|document)/.test(type) ? "documents" : /^roadside/.test(type) ? "roadside" : null);
+
+async function emailDealerSafe(dealerId, type, extra = {}, cat = null) {
   try {
     if (!dealerId) return;
     const snap = await db.collection("dealers").doc(dealerId).get();
@@ -349,14 +406,38 @@ async function emailDealerSafe(dealerId, type, extra = {}) {
       await logSystemEvent("warn", `Dealer email not sent (${type}): dealer ${dealerId} has no email address`, { dealerId });
       return;
     }
+    if (!(await staffEmailOk(to, "dealer", cat || dealerEmailCat(type), type, { dealerId, dealerUid: d.ownerUid || d.userId || d.uid }))) return; // the dealer switched this email off
     await db.collection("email_queue").add(stripUndefined({
       to, type, userEmail: to, userName: d.ownerName || d.businessName || to,
       bookingId: "", note: extra.note, paymentRef: extra.paymentRef,
+      carModel: extra.carModel, buttonPath: extra.buttonPath,
       details: Array.isArray(extra.details) ? extra.details.slice(0, 6) : undefined, // label/value rows for the details card
       createdAt: FieldValue.serverTimestamp(), sent: false, retryCount: 0,
     }));
   } catch (err) {
     await reportError("email-queue", err, { type, dealerId });
+  }
+}
+
+// Queue an email to EVERY admin (the admins collection and the users flagged isAdmin), each only if THEY have not switched it off.
+async function emailAdminsSafe(type, extra = {}, cat = null) {
+  try {
+    const to = new Set();
+    const a = await db.collection("admins").get();
+    a.forEach((d) => { if (String(d.id).includes("@")) to.add(String(d.id).toLowerCase()); });
+    const u = await db.collection("users").where("isAdmin", "==", true).get();
+    u.forEach((d) => { if (String(d.id).includes("@")) to.add(String(d.id).toLowerCase()); });
+    for (const email of to) {
+      if (!(await staffEmailOk(email, "admin", cat, type))) continue;
+      await db.collection("email_queue").add(stripUndefined({
+        to: email, type, userEmail: email, userName: "Admin",
+        bookingId: "", note: extra.note, carModel: extra.carModel, buttonPath: extra.buttonPath,
+        details: Array.isArray(extra.details) ? extra.details.slice(0, 6) : undefined,
+        createdAt: FieldValue.serverTimestamp(), sent: false, retryCount: 0,
+      }));
+    }
+  } catch (err) {
+    await reportError("email-queue", err, { type });
   }
 }
 
@@ -1571,6 +1652,50 @@ module.exports.decideExtension = onCall(async (request) => {
     throw new HttpsError(result.code || "failed-precondition", result.reason || "Could not process the request.");
   }
   return { success: true, status: action === "approve" ? "approved" : "rejected", ...(result.newDropoffDate ? { newDropoffDate: result.newDropoffDate } : {}) };
+});
+
+// ── The dealer's "Send Reminder" button on the Late Returns screen ──
+// It used to send the email straight from the browser with an EmailJS template that does not exist in the account
+// ("template_late_return"), so it always failed. Now the server does it, with the SAME late-return email and bell
+// notice the scheduler uses: only this booking's dealer (or an admin) can ask, only for a trip that is really past
+// its return time, and only once an hour per booking so a customer is not flooded.
+module.exports.sendLateReturnReminder = onCall(async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "You must be signed in.");
+  await enforceRateLimit(request.auth.uid, "late_reminder", 40, 3600);
+  const { bookingId } = request.data || {};
+  if (typeof bookingId !== "string" || !bookingId) throw new HttpsError("invalid-argument", "bookingId is required.");
+
+  const ref = db.collection("bookings").doc(bookingId);
+  const snap = await ref.get();
+  if (!snap.exists) throw new HttpsError("not-found", "Booking not found.");
+  const b = snap.data();
+
+  const who = await callerAuthority(request);
+  if (!who.isAdmin && !(who.dealerId && who.dealerId === b.dealerId))
+    throw new HttpsError("permission-denied", "Only this booking's dealer or an admin can send this reminder.");
+  if (!["ongoing_trip", "active", "return_pending"].includes(b.status) || b.dropoffConfirmed)
+    throw new HttpsError("failed-precondition", "This trip is not waiting for its return any more.");
+
+  const due = returnDeadline(b.dropoffDate);
+  const now = Date.now();
+  if (!due || now <= due.getTime()) throw new HttpsError("failed-precondition", "This trip is not past its return time yet.");
+
+  const last = b.lastLateReminderAt && typeof b.lastLateReminderAt.toMillis === "function" ? b.lastLateReminderAt.toMillis() : 0;
+  if (last && now - last < 3600000) throw new HttpsError("resource-exhausted", "A reminder was already sent less than an hour ago.");
+
+  const hoursLate = Math.max(1, Math.round((now - due.getTime()) / 3600000));
+  const dailyRate = (b.total || 0) / (b.days || 1);
+  const penalty = calculateLateReturnPenalty(dailyRate, b.dropoffDate, new Date(now));
+  const fee = penalty.isLate ? penalty.penaltyAmount : 0;
+
+  await ref.update({ lastLateReminderAt: FieldValue.serverTimestamp(), lastLateReminderBy: who.email || request.auth.uid });
+  await sendNotification(b.userId, "late_return", {
+    title: "Please return the car",
+    body: `Your ${b.carModel} is about ${hoursLate}h past the return time. Please return it as soon as you can.`,
+    bookingId,
+  });
+  await emailCustomerSafe(b, bookingId, "late_return", { lateFee: fee, hoursLate });
+  return { success: true, to: b.userEmail || "", hoursLate };
 });
 
 // ── 3) Nobody answered within 60 minutes -> confirm automatically (called by statusScheduler) ──
@@ -3019,12 +3144,13 @@ const PUSH_LOG_ALL = false; // set to true while debugging alerts: then every pu
 
 async function sendAndLog(label, rec, msg) {
   const r = await push.sendPush(rec, msg);
+  const allMuted = r.muted > 0 && r.sent === 0 && r.failed === 0; // every device was silenced by the person's own switch or quiet hours: their choice, so INFO, never a warning
   const problem = r.devices === 0 || r.failed > 0;
-  if (PUSH_LOG_ALL || problem) {
+  if (PUSH_LOG_ALL || problem || allMuted) {
     await logSystemEvent(problem ? "warn" : "info", `Push ${label}: ${msg.title}`, {
       recipient: rec.admin ? "admin" : rec.dealerId ? `dealer ${rec.dealerId}` : `user ${rec.uid}`,
       devices: r.devices, sent: r.sent, failed: r.failed, removed: r.removed, muted: r.muted || 0, errors: r.errors,
-      note: r.devices === 0 ? "Nobody has alerts turned on for this recipient." : "",
+      note: r.devices === 0 ? "Nobody has alerts turned on for this recipient." : allMuted ? "Every device was silenced by an alert switch or by quiet hours (type: " + (msg.type || "?") + ")." : "",
     });
   }
   return r;
@@ -3124,6 +3250,35 @@ module.exports.onSosRequestUpdated = onDocumentUpdated("assistance_requests/{req
     if (!after || !after.isSos) return; // ordinary roadside requests are not handled here
     await sosAlerts.handleSosUpdate(event.params.requestId, before, after);
   }));
+
+// Roadside help (see roadsideRequests.js): every step of an ordinary roadside request (not an SOS) tells the customer, the dealer and the
+// admin (bell notice; the notice triggers above then send the banner + sound), applies the customer's answers (accept / decline the price,
+// accept / dispute the final charges) and adds accepted charges to the booking once.
+const roadside = makeRoadsideRequests({ db, FieldValue, logSystemEvent, emailCustomer: emailCustomerSafe, emailDealer: emailDealerSafe, emailAdmins: emailAdminsSafe });
+module.exports.onRoadsideRequestCreated = onDocumentCreated("assistance_requests/{requestId}", (event) =>
+  pushSafely("roadside new", async () => {
+    await roadside.handleCreated(event.params.requestId, event.data && event.data.data());
+  }));
+
+module.exports.onRoadsideRequestUpdated = onDocumentUpdated("assistance_requests/{requestId}", (event) =>
+  pushSafely("roadside update", async () => {
+    const before = event.data && event.data.before && event.data.before.data();
+    const after = event.data && event.data.after && event.data.after.data();
+    if (!before || !after || after.isSos) return; // an SOS is handled by onSosRequestUpdated
+    await roadside.handleUpdated(event.params.requestId, before, after);
+  }));
+
+// Roadside requests nobody answered (see roadside.sweepWaiting): reminders after 10 and 30 minutes.
+module.exports.roadsideEscalation = onSchedule(
+  { schedule: "every 5 minutes", timeZone: "Asia/Kolkata", timeoutSeconds: 120 },
+  async () => {
+    try {
+      await roadside.sweepWaiting();
+    } catch (err) {
+      await logSystemEvent("error", "Roadside escalation sweep failed", { error: String(err.message).slice(0, 300) });
+    }
+  },
+);
 
 module.exports.sosEscalation = onSchedule(
   { schedule: "every 1 minutes", timeZone: "Asia/Kolkata", timeoutSeconds: 120 },

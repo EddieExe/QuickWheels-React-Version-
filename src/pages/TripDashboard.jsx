@@ -1,7 +1,7 @@
 // src/pages/TripDashboard.jsx
 
 import { useState, useEffect, useRef, useCallback } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { db } from "../firebase";
 import { doc, getDoc, collection, query, where, getDocs, onSnapshot } from "firebase/firestore";
@@ -348,6 +348,15 @@ function TripDashboardInner() {
   // the three-column layout stays untouched, this only drives the
   // slide track on mobile via CSS (see tripDashboard.css @900px).
   const [mobileView, setMobileView] = useState("nav"); // 'nav' | 'map' | 'menu'
+
+  // The roadside card (shown on every page, see App.jsx) links here with ?panel=assistance: open On-Road Assistance.
+  const tripLocation = useLocation();
+  useEffect(() => {
+    if (new URLSearchParams(tripLocation.search).get("panel") === "assistance") {
+      setMobileView("menu");
+      setActiveSection("assistance");
+    }
+  }, [tripLocation.search]);
   const touchStartXRef = useRef(null);
 
   const handleBodyTouchStart = useCallback((e) => {

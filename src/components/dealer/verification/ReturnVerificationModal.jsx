@@ -318,6 +318,15 @@ export default function ReturnVerificationModal({ booking, returnInspection, onC
                   </div>
                 )}
 
+                {extraCharges.roadside > 0 && (
+                  <div style={{ marginBottom: "12px" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between" }}>
+                      <span>Roadside help</span>
+                      <span style={{ color: T.orange }}>{currencySymbol}{extraCharges.roadside.toFixed(2)}</span>
+                    </div>
+                  </div>
+                )}
+
                 {extraCharges.lateReturn > 0 && (
                   <div style={{ marginBottom: "12px" }}>
                     <div style={{ display: "flex", justifyContent: "space-between" }}>

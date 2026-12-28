@@ -115,6 +115,8 @@ import BreakdownRequests from "../components/admin/BreakdownRequests";
 import DemandAnalytics from "../components/admin/DemandAnalytics";
 import AdminStatusAutomation from "../components/admin/AdminStatusAutomation";
 import AdminExtensionRequests from "../components/admin/AdminExtensionRequests";
+import AdminRoadsidePrices from "../components/admin/AdminRoadsidePrices";
+import AdminRoadsideRequests from "../components/admin/AdminRoadsideRequests";
 import { RESPONSIVE_CSS } from "../hooks/adminResponsivePatch";
 import useMoney from "../hooks/useMoney";
 import { downloadBookingReceipt as downloadReceipt } from "../utils/receiptPdf";
@@ -1671,6 +1673,8 @@ async function handleDeleteDealer(dealer) {
     const p = new URLSearchParams(search);
     const nav = p.get("nav");
     if (nav && ADMIN_NAV_IDS.includes(nav)) switchNav(nav);
+    const etab = p.get("etab"); // which tab of the Emergency page: /admin?nav=emergency&etab=roadside
+    if (nav === "emergency" && ["sos", "breakdown", "automation", "extension", "prices", "roadside"].includes(etab)) setEmergencyTab(etab);
     const dealerId = p.get("dealer");
     if (dealerId) setDealerDeepLink({ id: dealerId, view: p.get("view") === "documents" ? "documents" : null });
     if (p.get("open") === "commission") setShowCommission(true);
@@ -2212,6 +2216,7 @@ const userBookingsUniqueDates = [...new Set(userBookings.map(b=>b.date).filter(B
                   ["Damage", booking.extraCharges.damages],
                   ["Cleaning", booking.extraCharges.cleaning],
                   ["Late Return", booking.extraCharges.lateReturn], ["Extension", booking.extraCharges.extension],
+                  ["Roadside Help", booking.extraCharges.roadside],
                 ].filter(([, amt]) => amt > 0).map(([label, amt]) => (
                   <span key={label} style={{ padding:"2px 9px", borderRadius:"20px", fontSize:"10px", fontWeight:"600", color:"#f59e0b", background:"rgba(245,158,11,0.1)", border:"1px solid rgba(245,158,11,0.2)" }}>
                     {label}: {moneyFrom(amt, booking, { decimals: 2, fixed: true })}
@@ -8305,6 +8310,90 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                             </span>
                           )}
                         </button>
+
+                        {/* Roadside Prices Tab - dealer price lists waiting for admin approval */}
+                        <button
+                          onClick={() => setEmergencyTab("prices")}
+                          className="emergency-tab-btn"
+                          style={{
+                            padding: "12px 16px",
+                            borderRadius: "10px",
+                            border: "none",
+                            fontFamily: "'Quicksand', sans-serif",
+                            background: emergencyTab === "prices" ? "linear-gradient(135deg, #f59e0b, #b45309)" : "transparent",
+                            color: emergencyTab === "prices" ? "#fff" : "rgba(255,255,255,0.5)",
+                            fontSize: "12.5px",
+                            fontWeight: "700",
+                            cursor: "pointer",
+                            transition: "all 0.3s ease",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            gap: "10px",
+                            width: "100%",
+                            textAlign: "center"
+                          }}
+                          onMouseEnter={e => {
+                            if (emergencyTab !== "prices") {
+                              e.currentTarget.style.background = "rgba(245,158,11,0.06)";
+                              e.currentTarget.style.color = "#fcd34d";
+                            }
+                          }}
+                          onMouseLeave={e => {
+                            if (emergencyTab !== "prices") {
+                              e.currentTarget.style.background = "transparent";
+                              e.currentTarget.style.color = "rgba(255,255,255,0.5)";
+                            }
+                          }}
+                        >
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/>
+                            <line x1="7" y1="7" x2="7.01" y2="7"/>
+                          </svg>
+                          <span>Roadside Prices</span>
+                        </button>
+
+                        {/* Roadside Requests Tab - every roadside help request with all details */}
+                        <button
+                          onClick={() => setEmergencyTab("roadside")}
+                          className="emergency-tab-btn"
+                          style={{
+                            padding: "12px 16px",
+                            borderRadius: "10px",
+                            border: "none",
+                            fontFamily: "'Quicksand', sans-serif",
+                            background: emergencyTab === "roadside" ? "linear-gradient(135deg, #0891b2, #0e7490)" : "transparent",
+                            color: emergencyTab === "roadside" ? "#fff" : "rgba(255,255,255,0.5)",
+                            fontSize: "12.5px",
+                            fontWeight: "700",
+                            cursor: "pointer",
+                            transition: "all 0.3s ease",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            gap: "10px",
+                            width: "100%",
+                            textAlign: "center"
+                          }}
+                          onMouseEnter={e => {
+                            if (emergencyTab !== "roadside") {
+                              e.currentTarget.style.background = "rgba(8,145,178,0.08)";
+                              e.currentTarget.style.color = "#67e8f9";
+                            }
+                          }}
+                          onMouseLeave={e => {
+                            if (emergencyTab !== "roadside") {
+                              e.currentTarget.style.background = "transparent";
+                              e.currentTarget.style.color = "rgba(255,255,255,0.5)";
+                            }
+                          }}
+                        >
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/>
+                            <line x1="7" y1="7" x2="7.01" y2="7"/>
+                          </svg>
+                          <span>Roadside Requests</span>
+                        </button>
                       </div>
 
                       {/* FILTER TOGGLE BUTTON */}
@@ -8533,6 +8622,8 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
                         {emergencyTab === "breakdown" && <BreakdownRequests bookings={bookings} />}
                         {emergencyTab === "automation" && <AdminStatusAutomation bookings={bookings} />}
                         {emergencyTab === "extension" && <AdminExtensionRequests bookings={bookings} />}
+                        {emergencyTab === "prices" && <AdminRoadsidePrices />}
+                        {emergencyTab === "roadside" && <AdminRoadsideRequests />}
                       </div>
                     </div>
                   </div>

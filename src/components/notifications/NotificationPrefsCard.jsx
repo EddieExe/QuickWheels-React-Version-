@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import { httpsCallable } from "firebase/functions";
 import { functions } from "../../firebase";
-import { PREF_SECTIONS, MUST_TEXT } from "../../utils/notificationCategories";
+import { PREF_SECTIONS, EMAIL_SECTIONS, MUST_TEXT } from "../../utils/notificationCategories";
 
 const box = {
   background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: "14px",
@@ -55,6 +55,7 @@ export default function NotificationPrefsCard() {
     setMsg("");
   };
   const setCat = (kind, cat, v) => change(kind, (k) => ({ ...k, cats: { ...k.cats, [cat]: v } }));
+  const setEmailCat = (kind, cat, v) => change(kind, (k) => ({ ...k, emailCats: { ...(k.emailCats || {}), [cat]: v } }));
   const setQuiet = (kind, patch) => change(kind, (k) => ({ ...k, quiet: { ...k.quiet, ...patch } }));
 
   const save = async () => {
@@ -76,9 +77,9 @@ export default function NotificationPrefsCard() {
 
   return (
     <div style={box}>
-      <div style={{ fontWeight: 800, marginBottom: "6px" }}>{"\uD83C\uDF19"} Alert types and quiet hours</div>
+      <div style={{ fontWeight: 800, marginBottom: "6px" }}>{"\uD83C\uDF19"} Alert types, emails and quiet hours</div>
       <p style={{ margin: "0 0 14px", fontSize: "13px", color: "rgba(255,255,255,0.65)", lineHeight: 1.5 }}>
-        Choose which pop-up alerts you want. Quiet hours (India time) stop the pop-ups only: you still see every notice in the bell.
+        Choose which pop-up alerts and which emails you want. Quiet hours (India time) stop the pop-ups only: you still see every notice in the bell.
       </p>
 
       {["customer", "dealer", "admin"].filter((k) => prefs[k]).map((kind) => {
@@ -96,6 +97,18 @@ export default function NotificationPrefsCard() {
                 <Switch on={p.cats[cat] !== false} label={`${section.title}: ${label}`} onChange={(v) => setCat(kind, cat, v)} />
               </div>
             ))}
+            {p.emailCats && EMAIL_SECTIONS[kind] && (
+              <div style={{ marginTop: "14px" }}>
+                <div style={{ fontWeight: 700, fontSize: "13px", color: "#c084fc", marginBottom: "4px" }}>{EMAIL_SECTIONS[kind].title}</div>
+                <div style={{ fontSize: "12px", color: "rgba(255,255,255,0.55)", marginBottom: "6px" }}>Switch an email off if you do not want it in your inbox. The alerts above are separate.</div>
+                {EMAIL_SECTIONS[kind].cats.map(([cat, label]) => (
+                  <div key={cat} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", padding: "7px 0", borderBottom: "1px solid rgba(255,255,255,0.05)" }}>
+                    <div style={{ fontSize: "13px", fontWeight: 600 }}>{label}</div>
+                    <Switch on={p.emailCats[cat] !== false} label={`${EMAIL_SECTIONS[kind].title}: ${label}`} onChange={(v) => setEmailCat(kind, cat, v)} />
+                  </div>
+                ))}
+              </div>
+            )}
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", padding: "10px 0 4px" }}>
               <div>
                 <div style={{ fontSize: "13px", fontWeight: 600 }}>Quiet hours</div>

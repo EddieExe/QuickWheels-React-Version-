@@ -10,9 +10,13 @@ const KINDS = ["customer", "dealer", "admin"];
 
 const CATEGORIES = {
   customer: ["booking", "trips", "payments", "other"],
-  dealer: ["bookings", "cancellations", "extensions", "documents", "reviews"],
-  admin: ["bookings", "money", "documents", "emergencies", "digest"],
+  dealer: ["bookings", "cancellations", "extensions", "documents", "reviews", "roadside"],
+  admin: ["bookings", "money", "documents", "emergencies", "digest", "roadside"],
 };
+
+// EMAIL switches (dealer and admin only; a customer's emails are transactional). Every alert group above can have an email switch,
+// except "emergencies": an emergency email always comes through.
+const emailCategoriesFor = (kind) => (kind === "dealer" || kind === "admin" ? (CATEGORIES[kind] || []).filter((c) => c !== "emergencies") : []);
 
 // notice type -> category. A type that is not listed has NO category: no switch can mute it (quiet hours still can).
 const TYPE_CATEGORY = {
@@ -36,11 +40,13 @@ const TYPE_CATEGORY = {
     documents_verified: "documents", documents_under_verification: "documents", document_verified: "documents",
     document_rejected: "documents", dealer_document: "documents",
     review_received: "reviews",
+    roadside_update: "roadside", // progress of a roadside request (customer answered, charges settled ...). New and unanswered requests use breakdown_request and always alert.
   },
   admin: {
     new_booking: "bookings", booking_event: "bookings", review: "bookings",
     dealer_document: "documents",
     dealer_payment_details: "money",
+    roadside_update: "roadside",
     daily_digest: "digest",
     sos_alert: "emergencies", emergency_sos: "emergencies", breakdown_request: "emergencies", assistance_requested: "emergencies",
   },
@@ -60,7 +66,9 @@ const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 function defaultPrefs(kind) {
   const cats = {};
   for (const c of CATEGORIES[kind] || []) cats[c] = true;
-  return { cats, quiet: { on: kind === "customer", from: DEFAULT_FROM, to: DEFAULT_TO } };
+  const emailCats = {};
+  for (const c of emailCategoriesFor(kind)) emailCats[c] = true;
+  return { cats, quiet: { on: kind === "customer", from: DEFAULT_FROM, to: DEFAULT_TO }, emailCats };
 }
 
 // The saved record of one kind, with every missing or invalid part replaced by the default.
@@ -69,13 +77,15 @@ function effectivePrefs(kind, saved) {
   const s = saved && typeof saved === "object" ? saved : {};
   const cats = { ...d.cats };
   if (s.cats && typeof s.cats === "object") for (const c of Object.keys(cats)) if (typeof s.cats[c] === "boolean") cats[c] = s.cats[c];
+  const emailCats = {};
+  for (const c of emailCategoriesFor(kind)) emailCats[c] = s.emailCats && typeof s.emailCats[c] === "boolean" ? s.emailCats[c] : true;
   const q = s.quiet && typeof s.quiet === "object" ? s.quiet : {};
   const quiet = {
     on: typeof q.on === "boolean" ? q.on : d.quiet.on,
     from: typeof q.from === "string" && TIME_RE.test(q.from) ? q.from : d.quiet.from,
     to: typeof q.to === "string" && TIME_RE.test(q.to) ? q.to : d.quiet.to,
   };
-  return { cats, quiet };
+  return { cats, quiet, emailCats };
 }
 
 // Checks what the browser sent for one kind. Returns { ok:true, value } or { ok:false, message }.
@@ -95,7 +105,20 @@ function cleanKindPrefs(kind, input) {
   if (!q || typeof q !== "object" || typeof q.on !== "boolean") return { ok: false, message: "Invalid quiet hours." };
   if (typeof q.from !== "string" || !TIME_RE.test(q.from) || typeof q.to !== "string" || !TIME_RE.test(q.to)) return { ok: false, message: "Quiet hours need times like 22:00 and 07:00." };
   if (q.on && q.from === q.to) return { ok: false, message: "Quiet hours cannot start and end at the same time." };
-  return { ok: true, value: { cats, quiet: { on: q.on, from: q.from, to: q.to } } };
+  // Email switches are optional in what the browser sends (an older screen does not send them: the saved ones are kept).
+  let emailCats;
+  if (input.emailCats !== undefined) {
+    const allowedEmail = emailCategoriesFor(kind);
+    if (!input.emailCats || typeof input.emailCats !== "object" || Array.isArray(input.emailCats)) return { ok: false, message: "Invalid email settings." };
+    emailCats = {};
+    for (const c of allowedEmail) {
+      const v = input.emailCats[c];
+      if (v !== undefined && typeof v !== "boolean") return { ok: false, message: "Invalid email settings." };
+      emailCats[c] = v === undefined ? true : v;
+    }
+    for (const k of Object.keys(input.emailCats)) if (!allowedEmail.includes(k)) return { ok: false, message: "Unknown email group." };
+  }
+  return { ok: true, value: { cats, quiet: { on: q.on, from: q.from, to: q.to }, ...(emailCats ? { emailCats } : {}) } };
 }
 
 const toMinutes = (hhmm) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
@@ -127,6 +150,14 @@ function isMust(kind, msg) {
   return !!(MUST_SEND[kind] && MUST_SEND[kind].has(t));
 }
 
+// May this EMAIL be sent to this person? cat = the alert group of the email; saved = their notification_prefs document (or null).
+// An emergency (must-send) email always comes through. A person with no saved record gets every email.
+function emailAllowed(kind, cat, type, saved) {
+  if (!KINDS.includes(kind) || isMust(kind, { type })) return true;
+  const eff = effectivePrefs(kind, saved && saved[kind]);
+  return !(cat && eff.emailCats[cat] === false);
+}
+
 // kind = "customer" | "dealer" | "admin" (who the alert is for); saved = the person's notification_prefs document (or null)
 function shouldSend(kind, msg, saved, nowMs) {
   if (!KINDS.includes(kind) || isMust(kind, msg)) return { send: true, reason: "" };
@@ -137,4 +168,4 @@ function shouldSend(kind, msg, saved, nowMs) {
   return { send: true, reason: "" };
 }
 
-module.exports = { KINDS, CATEGORIES, TYPE_CATEGORY, MUST_SEND, defaultPrefs, effectivePrefs, cleanKindPrefs, isQuietNow, categoryFor, isMust, shouldSend };
+module.exports = { KINDS, CATEGORIES, TYPE_CATEGORY, MUST_SEND, defaultPrefs, effectivePrefs, cleanKindPrefs, isQuietNow, categoryFor, isMust, shouldSend, emailCategoriesFor, emailAllowed };
