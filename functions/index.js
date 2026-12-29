@@ -3281,3 +3281,26 @@ module.exports.sosEscalation = onSchedule(
     }
   },
 );
+
+// ── Emails the website asks for (see siteEmails.js) ──
+// Goes only to the signed-in person's own address; an admin may also send to someone else (the welcome email of a new dealer).
+module.exports.sendSiteEmail = onCall({ secrets: [GMAIL_APP_PASSWORD] }, async (request) => {
+  const own = request.auth && request.auth.token && request.auth.token.email;
+  if (!own) throw new HttpsError("unauthenticated", "You must be signed in.");
+  const { buildSiteEmail } = require("./siteEmails");
+  const { sendEmailOnce } = require("./emailCore");
+  const data = request.data || {};
+  const params = buildSiteEmail(data.kind, data.fields);
+  if (!params) throw new HttpsError("invalid-argument", "Unknown email.");
+  await enforceRateLimit(request.auth.uid, "site_email", 20, 3600);
+
+  let to = String(data.to || own).trim().toLowerCase();
+  if (to !== own.toLowerCase() && !(await callerAuthority(request)).isAdmin) to = own;
+  params.email = to;
+  const result = await sendEmailOnce(params, GMAIL_APP_PASSWORD.value());
+  if (!result.success) {
+    console.error("sendSiteEmail failed:", data.kind, result.error);
+    throw new HttpsError("internal", "The email could not be sent.");
+  }
+  return { sent: true };
+});
