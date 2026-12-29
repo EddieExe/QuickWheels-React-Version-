@@ -58,18 +58,9 @@ const RAZORPAY_KEY_SECRET = defineSecret("RAZORPAY_KEY_SECRET");
 const TWILIO_ACCOUNT_SID = defineSecret("TWILIO_ACCOUNT_SID");
 const TWILIO_AUTH_TOKEN = defineSecret("TWILIO_AUTH_TOKEN");
 const TWILIO_PHONE_NUMBER = defineSecret("TWILIO_PHONE_NUMBER");
-// This was hardcoded in source as a plaintext EmailJS private key
-// ("NvSGsx-OQXTuPtEjDp8tV"). That key can send email through your account
-// and burn your quota, so it belongs in Secret Manager exactly like the
-// Twilio/Gemini credentials above — never committed to the repo.
-//
-// Action needed on your end before deploying:
-//   1. In the EmailJS dashboard, regenerate/rotate your Private Key (the
-//      old one is already exposed in your git history and must be treated
-//      as compromised even after you remove it from this file).
-//   2. Run: firebase functions:secrets:set EMAILJS_PRIVATE_KEY
-//      and paste the NEW private key when prompted.
-const EMAILJS_PRIVATE_KEY = defineSecret("EMAILJS_PRIVATE_KEY");
+// Every email is sent through Gmail with an app password kept in Secret Manager:
+//   firebase functions:secrets:set GMAIL_APP_PASSWORD
+const GMAIL_APP_PASSWORD = defineSecret("GMAIL_APP_PASSWORD");
 
 // ── System Logging ─────────────────────────────────────────
 // "I ran" record of a repeating server job, shown on the admin System Monitor (system_status/{name}).
@@ -887,7 +878,7 @@ async function sendUpcomingReminders() {
 module.exports.retryEmailQueue = onDocumentUpdated(
   {
     document: "email_queue/{docId}",
-    secrets: [EMAILJS_PRIVATE_KEY],
+    secrets: [GMAIL_APP_PASSWORD],
     timeoutSeconds: 30,
   },
   async (event) => {
@@ -929,7 +920,7 @@ module.exports.retryEmailQueue = onDocumentUpdated(
 
       const result = await sendEmailOnce(
         templateParams,
-        EMAILJS_PRIVATE_KEY.value(),
+        GMAIL_APP_PASSWORD.value(),
       );
       await logEmailResult(templateParams, after.type, result);
 
@@ -1013,7 +1004,7 @@ module.exports.statusScheduler = onSchedule(
 module.exports.processEmailQueue = onDocumentCreated(
   {
     document: "email_queue/{docId}",
-    secrets: [EMAILJS_PRIVATE_KEY],
+    secrets: [GMAIL_APP_PASSWORD],
     timeoutSeconds: 30,
   },
   async (event) => {
@@ -1033,7 +1024,7 @@ module.exports.processEmailQueue = onDocumentCreated(
 
     const result = await sendEmailOnce(
       templateParams,
-      EMAILJS_PRIVATE_KEY.value(),
+      GMAIL_APP_PASSWORD.value(),
     );
     await logEmailResult(templateParams, data.type, result);
 
@@ -1072,7 +1063,7 @@ module.exports.retryFailedEmails = onSchedule(
   {
     schedule: "every 5 minutes",
     timeZone: "Asia/Kolkata",
-    secrets: [EMAILJS_PRIVATE_KEY],
+    secrets: [GMAIL_APP_PASSWORD],
   },
   async () => {
     const now = Date.now();
@@ -1105,7 +1096,7 @@ module.exports.retryFailedEmails = onSchedule(
 
       const result = await sendEmailOnce(
         templateParams,
-        EMAILJS_PRIVATE_KEY.value(),
+        GMAIL_APP_PASSWORD.value(),
       );
       await logEmailResult(templateParams, data.type, result);
 
@@ -2931,12 +2922,12 @@ module.exports.recordCommissionReceived = commissionCallable("com_record", 60, c
 module.exports.verifyCommissionPayment = commissionCallable("com_verify", 60, commissionActions.verifyCommissionPayment, { secrets: [RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET] });
 
 // ── Admin > Email Templates (the admin edits the WORDS of each email; the server checks and saves, previews, and sends a test) ──
-const emailTemplatesAdmin = makeEmailTemplatesAdmin({ db, FieldValue, HttpsError, emailKey: () => EMAILJS_PRIVATE_KEY.value() });
+const emailTemplatesAdmin = makeEmailTemplatesAdmin({ db, FieldValue, HttpsError, emailKey: () => GMAIL_APP_PASSWORD.value() });
 module.exports.getEmailTemplates = commissionCallable("tpl_list", 120, emailTemplatesAdmin.list);
 module.exports.saveEmailTemplate = commissionCallable("tpl_save", 60, emailTemplatesAdmin.save);
 module.exports.resetEmailTemplate = commissionCallable("tpl_reset", 60, emailTemplatesAdmin.reset);
 module.exports.previewEmailTemplate = commissionCallable("tpl_preview", 300, emailTemplatesAdmin.preview);
-module.exports.sendTestEmail = commissionCallable("tpl_test", 20, emailTemplatesAdmin.sendTest, { secrets: [EMAILJS_PRIVATE_KEY] });
+module.exports.sendTestEmail = commissionCallable("tpl_test", 20, emailTemplatesAdmin.sendTest, { secrets: [GMAIL_APP_PASSWORD] });
 
 // ── A person's own data: "Download my data" and "Delete my account" (rules and limits are in functions/personalData.js) ──
 const personalData = makePersonalData({

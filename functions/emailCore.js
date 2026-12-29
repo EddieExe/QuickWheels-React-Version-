@@ -8,7 +8,9 @@
 // here means there's only one place to keep in sync with the actual
 // EmailJS template.
 
-const https = require("https");
+const nodemailer = require("nodemailer");
+const { LAYOUT_HTML } = require("./emailLayout");
+const { renderLayout } = require("./emailTemplates");
 
 const { valuesFor, applyOverride, finalizeParams } = require("./emailTemplates");
 
@@ -540,50 +542,37 @@ async function buildTemplateParams(db, type, booking, extra = {}) {
   return buildParamsSync(type, booking, extra, saved);
 }
 
-// Single-attempt send — no retry/sleep logic in here. Callers decide what
-// to do with a failure (schedule a retry, log it, etc). Returns
-// { success: true } or { success: false, error }.
-function sendEmailOnce(templateParams, privateKey) {
-  const payload = JSON.stringify({
-    service_id: "service_crw994k",
-    template_id: "template_npbllll",
-    user_id: "TJIFq6s5ghB-Qg91W",
-    accessToken: privateKey,
-    template_params: templateParams,
-  });
+// Single-attempt send through Gmail (SMTP with an app password, kept in the GMAIL_APP_PASSWORD secret). No retry/sleep logic
+// in here: callers decide what to do with a failure. Returns { success: true } or { success: false, error }.
+// The HTML is the same layout the admin preview draws (emailLayout.js), so the emails look as before.
+const GMAIL_USER = "quickwheels.support@gmail.com";
 
-  return new Promise((resolve) => {
-    const req = https.request(
-      {
-        hostname: "api.emailjs.com",
-        path: "/api/v1.0/email/send",
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Content-Length": Buffer.byteLength(payload),
-        },
-      },
-      (res) => {
-        let responseData = "";
-        res.on("data", (chunk) => {
-          responseData += chunk;
-        });
-        res.on("end", () => {
-          if (res.statusCode === 200) {
-            resolve({ success: true });
-          } else {
-            resolve({
-              success: false,
-              error: `EmailJS ${res.statusCode}: ${responseData}`,
-            });
-          }
-        });
-      },
-    );
-    req.on("error", (err) => resolve({ success: false, error: err.message }));
-    req.write(payload);
-    req.end();
-  });
+async function sendEmailOnce(templateParams, appPassword) {
+  const to = String((templateParams && templateParams.email) || "").trim();
+  if (!to) return { success: false, error: "No recipient address" };
+  const pass = String(appPassword || "").replace(/\s+/g, "");
+  if (!pass) return { success: false, error: "Gmail app password is not set" };
+  try {
+    const transport = nodemailer.createTransport({
+      service: "gmail",
+      auth: { user: GMAIL_USER, pass },
+      connectionTimeout: 15000,
+      greetingTimeout: 15000,
+      socketTimeout: 30000,
+    });
+    const link = /^https?:\/\//.test(String(templateParams.button_url || "")) ? templateParams.button_url : "";
+    await transport.sendMail({
+      from: { name: "QuickWheels", address: GMAIL_USER },
+      to: { name: "", address: to }, // one address only: a typed comma can never add more recipients
+      subject: String(templateParams.email_subject || "QuickWheels"),
+      html: renderLayout(LAYOUT_HTML, templateParams),
+      text: [templateParams.email_subtitle, templateParams.admin_message, templateParams.booking_id && `Booking: ${templateParams.booking_id}`, link]
+        .filter(Boolean).join("\n\n"),
+    });
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: `Gmail: ${String(err.message).slice(0, 300)}` };
+  }
 }
 
 function queueDocToBooking(data) {
