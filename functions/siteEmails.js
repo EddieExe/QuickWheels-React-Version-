@@ -69,10 +69,28 @@ const BUILDERS = {
   }),
 };
 
+// "custom": the wording is written by the screen (dealer and admin emails). Only these layout fields are accepted, as text;
+// the layout escapes them and message fields are turned into plain text. Who may send to whom is checked in index.js.
+const CUSTOM_KEYS = ["email_subject", "header_color", "header_subtitle", "email_icon", "greeting", "email_subtitle", "admin_message",
+  "admin_message_bg", "admin_message_border", "admin_message_padding", "admin_message_margin", "details_title", "car_model", "pickup",
+  "dropoff", "date_label", "date_value", "extra_label", "extra_value", "amount_label", "total", "addons_display", "addons",
+  "car_total", "addons_total", "days", "footer_message", "booking_id", "currency", "currency_symbol"];
+
+function buildCustomEmail(fields) {
+  const p = {};
+  for (const k of CUSTOM_KEYS) p[k] = String(fields[k] == null ? "" : fields[k]).slice(0, 3000);
+  if (!p.email_subject.trim()) return null;
+  p.email_subject = clean(p.email_subject, 200);
+  if (p.addons_display !== "block") p.addons_display = "none";
+  // the "View My Bookings" button only makes sense on an email about a booking
+  return finalizeParams(p, p.booking_id ? "booking_confirmed" : "none");
+}
+
 // Returns the layout params for one email, or null for an unknown kind.
 function buildSiteEmail(kind, fields) {
-  if (!Object.prototype.hasOwnProperty.call(BUILDERS, kind)) return null;
   const f = fields && typeof fields === "object" ? fields : {};
+  if (kind === "custom") return buildCustomEmail(f);
+  if (!Object.prototype.hasOwnProperty.call(BUILDERS, kind)) return null;
   const base = {
     admin_message: "", admin_message_bg: "transparent", admin_message_border: "none", admin_message_padding: "0", admin_message_margin: "0",
     addons_display: "none", booking_id: clean(f.bookingId, 60), currency: clean(f.currency, 5) || "USD", currency_symbol: clean(f.currencySymbol, 5) || "$",
@@ -80,4 +98,4 @@ function buildSiteEmail(kind, fields) {
   return finalizeParams({ ...base, ...BUILDERS[kind](f) }, "booking_confirmed");
 }
 
-module.exports = { buildSiteEmail, SITE_EMAIL_KINDS: Object.keys(BUILDERS) };
+module.exports = { buildSiteEmail, SITE_EMAIL_KINDS: Object.keys(BUILDERS) };
