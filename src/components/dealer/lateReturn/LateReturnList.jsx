@@ -34,7 +34,12 @@ const SEVERITY = {
 const fmtDate = (iso) => (iso ? new Date(iso).toLocaleString() : "-");
 
 export default function LateReturnList({ dealerId }) {
-  const { money } = useMoney();
+  const { money, moneyFrom } = useMoney();
+  // Late fees use the exchange rate saved on the booking (the same as the return bill), not today's rate.
+  const atBookingRate = (usd, booking) => {
+    const rate = Number(booking.exchangeRateAtBooking);
+    return rate > 0 ? moneyFrom(usd * rate, booking) : money(usd); // very old bookings have no saved rate
+  };
   const [bookings, setBookings] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -171,12 +176,12 @@ export default function LateReturnList({ dealerId }) {
                 </div>
                 <div>
                   <p style={{ fontSize: "9px", color: T.textSec, marginBottom: "3px" }}>Daily Rate</p>
-                  <p style={{ margin: 0, color: T.purple, fontSize: "12px", fontWeight: "600" }}>{money(info.dailyRateUsd)}/day</p>
+                  <p style={{ margin: 0, color: T.purple, fontSize: "12px", fontWeight: "600" }}>{atBookingRate(info.dailyRateUsd, booking)}/day</p>
                 </div>
                 <div>
                   <p style={{ fontSize: "9px", color: T.textSec, marginBottom: "3px" }}>Late Fee So Far</p>
                   <p style={{ margin: 0, color: T.orange, fontSize: "14px", fontWeight: "700" }}>
-                    {info.inGrace ? `None (${PAYMENT_CONFIG.LATE_RETURN_GRACE_HOURS}h grace)` : money(info.penaltyUsd)}
+                    {info.inGrace ? `None (${PAYMENT_CONFIG.LATE_RETURN_GRACE_HOURS}h grace)` : atBookingRate(info.penaltyUsd, booking)}
                   </p>
                 </div>
               </div>

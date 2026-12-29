@@ -118,6 +118,10 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
         policy.tankLiters
       );
       
+      // The moment the car came back ("Driver Arrived Back"). Late fee, extension days, early-return credit and trip length are
+      // counted up to then, not up to when the dealer happens to do this inspection.
+      const returnedAt = resolveExpectedReturn(booking.driverArrivedAt) || new Date();
+
       // FIX: previously passed new Date().toISOString().split('T')[0] — which
       // strips the time and always evaluates to midnight UTC of today. Since
       // the booking's dropoffDate almost always has a later time-of-day, that
@@ -133,12 +137,12 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
       const lateResult = calculateLateReturnPenalty(
         (booking.total || 0) / (policy.days || 1),
         booking.dropoffDate,
-        new Date()
+        returnedAt
       );
       const late = {
         charge: lateResult.isLate ? lateResult.penaltyAmount : 0,
         daysLate: lateResult.extraDays,
-        hoursLate: Math.max(0, Math.round((Date.now() - (resolveExpectedReturn(booking.dropoffDate)?.getTime() ?? Date.now())) / 3600000)),
+        hoursLate: Math.max(0, Math.round((returnedAt.getTime() - (resolveExpectedReturn(booking.dropoffDate)?.getTime() ?? returnedAt.getTime())) / 3600000)),
       };
       
       // Approved trip extensions are billed HERE, at return, and only for the extra days
@@ -152,7 +156,7 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
       if (extApproved > 0 && Number(booking.extensionCost) > 0) {
         const orig = booking.originalDropoffDate || booking.dropoffDate;
         const due = (resolveExpectedReturn(orig) || new Date(orig)).getTime();
-        const overMs = Date.now() - due - 2 * 3600000;
+        const overMs = returnedAt.getTime() - due - 2 * 3600000;
         const usedDays = Math.min(extApproved, Math.max(0, Math.ceil(overMs / 86400000)));
         extension = {
           usedDays,
@@ -170,7 +174,7 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
         (booking.total || 0) / (policy.days || 1),
         policy.days,
         booking.originalDropoffDate || booking.dropoffDate,
-        new Date()
+        returnedAt
       );
 
       setCalculations({
@@ -199,7 +203,7 @@ export default function ReturnInspection({ booking, pickupInspection, onComplete
     Math.ceil((new Date(booking.dropoffDate) - new Date(booking.pickupDate)) / 86400000) || 1
   );
   const pickupMs = new Date(booking.pickupDate).getTime();
-  const elapsedDays = Number.isFinite(pickupMs) ? Math.ceil((Date.now() - pickupMs) / 86400000) : 1;
+  const elapsedDays = Number.isFinite(pickupMs) ? Math.ceil(((resolveExpectedReturn(booking.driverArrivedAt)?.getTime() ?? Date.now()) - pickupMs) / 86400000) : 1;
   const sanityDays = Math.max(bookedDays, elapsedDays, 1);
 
   const chargeWarnings = getChargeWarnings({

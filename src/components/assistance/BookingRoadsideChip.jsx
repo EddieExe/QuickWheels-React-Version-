@@ -36,8 +36,10 @@ function subscribeMine(uid, cb) {
   };
 }
 
+// A price offer only needs an answer while the request is still pending (a cancelled or finished request keeps its old offer).
+// A charge waiting for the customer always counts, because it is real money.
 const waitsForCustomer = (r) =>
-  !!((r.offer && r.offer.status === "waiting_customer" && !r.offerResponse) || (r.charges && r.charges.status === "waiting_customer" && !r.chargesResponse));
+  !!((r.status === "pending" && r.offer && r.offer.status === "waiting_customer" && !r.offerResponse) || (r.charges && r.charges.status === "waiting_customer" && !r.chargesResponse));
 
 const group = (r) => (r.status === "completed" ? "resolved" : r.status === "cancelled" ? "cancelled" : "active");
 

@@ -148,13 +148,10 @@ export default function ReturnVerificationModal({ booking, returnInspection, onC
           balanceCollected: remainingBalanceDue,
         }),
         returnInspectionRef: `bookings/${booking.id}/inspections/return`,
-        // Only add what wasn't already recovered from the deposit — see
-        // remainingBalanceDue above. extraCharges.total is already reflected
-        // in the deposit deduction, so adding it again here would double-count.
-        // booking.total is the canonical USD figure while remainingBalanceDue is
-        // in the booking's display currency — adding them mixed two currencies.
-        // totalDisplayed is the same booking amount in display currency.
-        finalAmount: (booking.totalDisplayed ?? booking.total ?? 0) + remainingBalanceDue,
+        // What the whole trip cost, the same figure as "Total Trip Cost" on this screen. It does not matter whether the extra
+        // charges were paid from the deposit or separately (the deposit is not part of the price). booking.totalDisplayed is in the
+        // booking's own currency, like the charges.
+        finalAmount: Math.round(Math.max(0, (booking.totalDisplayed ?? booking.total ?? 0) + extraCharges.total - earlyCredit) * 100) / 100,
         },
       });
       if (!closeRes.success) throw new Error(closeRes.error || "Could not close the booking");
