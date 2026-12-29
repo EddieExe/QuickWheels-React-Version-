@@ -1,10 +1,6 @@
-import emailjs from "@emailjs/browser";
 import { callFunction } from "./callFunction";
+import { sendSiteMail } from "./siteMail";
 
-const SERVICE_ID = import.meta.env.VITE_EMAILJS_SERVICE_ID || "service_crw994k";
-const RECEIPT_ID = import.meta.env.VITE_EMAILJS_RECEIPT_TEMPLATE_ID || "template_npbllll";
-const WELCOME_ID = import.meta.env.VITE_EMAILJS_WELCOME_TEMPLATE_ID || "template_eapydsj";
-const PUBLIC_KEY = import.meta.env.VITE_EMAILJS_PUBLIC_KEY || "TJIFq6s5ghB-Qg91W";
 
 // These three are sent by the server (functions/siteEmails.js) through Gmail. The others below still use EmailJS.
 const sendFromServer = (kind, to, fields) => callFunction("sendSiteEmail", { kind, to, fields });
@@ -42,10 +38,7 @@ export function sendApprovalEmail({
   currency = "USD",
   currencySymbol = "$", // ← ADD CURRENCY PARAMETERS
 }) {
-  return emailjs.send(
-    SERVICE_ID,
-    RECEIPT_ID,
-    {
+  return sendSiteMail({
       email,
       email_subject: "Your QuickWheels Booking is Approved! ✅",
       header_color: "linear-gradient(135deg, #064e3b 0%, #22c55e 100%)",
@@ -86,9 +79,7 @@ export function sendApprovalEmail({
       booking_id: bookingId,
       currency: currency,
       currency_symbol: currencySymbol,
-    },
-    PUBLIC_KEY,
-  );
+    });
 }
 
 export function sendRejectionEmail({
@@ -104,10 +95,7 @@ export function sendRejectionEmail({
   currency = "USD",
   currencySymbol = "$", // ← ADD CURRENCY PARAMETERS
 }) {
-  return emailjs.send(
-    SERVICE_ID,
-    RECEIPT_ID,
-    {
+  return sendSiteMail({
       email,
       email_subject: "Your QuickWheels Booking Request — Update",
       header_color: "linear-gradient(135deg, #7f0000 0%, #ff4d4d 100%)",
@@ -148,9 +136,7 @@ export function sendRejectionEmail({
       booking_id: bookingId,
       currency: currency,
       currency_symbol: currencySymbol,
-    },
-    PUBLIC_KEY,
-  );
+    });
 }
 
 export function sendAutoConfirmEmail({
@@ -169,10 +155,7 @@ export function sendAutoConfirmEmail({
   currency = "USD",
   currencySymbol = "$", // ← ADD CURRENCY PARAMETERS
 }) {
-  return emailjs.send(
-    SERVICE_ID,
-    RECEIPT_ID,
-    {
+  return sendSiteMail({
       email,
       email_subject: "Your QuickWheels Booking is Confirmed! 🎉",
       header_color: "linear-gradient(135deg, #0400ff 0%, #4ce3f7 100%)",
@@ -209,9 +192,7 @@ export function sendAutoConfirmEmail({
       booking_id: bookingId,
       currency: currency,
       currency_symbol: currencySymbol,
-    },
-    PUBLIC_KEY,
-  );
+    });
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -225,10 +206,7 @@ export function sendAutoConfirmEmail({
 // ─────────────────────────────────────────────────────────────
 
 export function sendDealerApprovalEmail({ businessName, ownerEmail, ownerName }) {
-  return emailjs.send(
-    SERVICE_ID,
-    RECEIPT_ID,
-    {
+  return sendSiteMail({
       email: ownerEmail,
       email_subject: "Your QuickWheels Dealer Application is Approved! ✅",
       header_color: "linear-gradient(135deg, #064e3b 0%, #22c55e 100%)",
@@ -260,16 +238,11 @@ export function sendDealerApprovalEmail({ businessName, ownerEmail, ownerName })
       booking_id: "",
       currency: "USD",
       currency_symbol: "$",
-    },
-    PUBLIC_KEY,
-  );
+    });
 }
 
 export function sendDealerRejectionEmail({ businessName, ownerEmail, ownerName }) {
-  return emailjs.send(
-    SERVICE_ID,
-    RECEIPT_ID,
-    {
+  return sendSiteMail({
       email: ownerEmail,
       email_subject: "Update on Your QuickWheels Dealer Application",
       header_color: "linear-gradient(135deg, #7f0000 0%, #ff4d4d 100%)",
@@ -301,16 +274,11 @@ export function sendDealerRejectionEmail({ businessName, ownerEmail, ownerName }
       booking_id: "",
       currency: "USD",
       currency_symbol: "$",
-    },
-    PUBLIC_KEY,
-  );
+    });
 }
 
 export function sendDealerSuspensionEmail({ businessName, ownerEmail, ownerName, subject, reason }) {
-  return emailjs.send(
-    SERVICE_ID,
-    RECEIPT_ID,
-    {
+  return sendSiteMail({
       email: ownerEmail,
       email_subject: subject || "Your QuickWheels Dealer Account Has Been Suspended",
       header_color: "linear-gradient(135deg, #7f0000 0%, #ff4d4d 100%)",
@@ -342,7 +310,5 @@ export function sendDealerSuspensionEmail({ businessName, ownerEmail, ownerName,
       booking_id: "",
       currency: "USD",
       currency_symbol: "$",
-    },
-    PUBLIC_KEY,
-  );
-}
+    });
+}

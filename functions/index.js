@@ -3283,7 +3283,7 @@ module.exports.sosEscalation = onSchedule(
 );
 
 // ── Emails the website asks for (see siteEmails.js) ──
-// Goes only to the signed-in person's own address; an admin may also send to someone else (the welcome email of a new dealer).
+// The permission rules are inside: the address is never taken on trust.
 module.exports.sendSiteEmail = onCall({ secrets: [GMAIL_APP_PASSWORD] }, async (request) => {
   const own = request.auth && request.auth.token && request.auth.token.email;
   if (!own) throw new HttpsError("unauthenticated", "You must be signed in.");
@@ -3292,10 +3292,19 @@ module.exports.sendSiteEmail = onCall({ secrets: [GMAIL_APP_PASSWORD] }, async (
   const data = request.data || {};
   const params = buildSiteEmail(data.kind, data.fields);
   if (!params) throw new HttpsError("invalid-argument", "Unknown email.");
-  await enforceRateLimit(request.auth.uid, "site_email", 20, 3600);
-
-  let to = String(data.to || own).trim().toLowerCase();
-  if (to !== own.toLowerCase() && !(await callerAuthority(request)).isAdmin) to = own;
+  // Who may receive it: anyone -> their own address; an admin -> anyone; a dealer -> a customer who has a booking with them.
+  const who = await callerAuthority(request);
+  await enforceRateLimit(request.auth.uid, "site_email", who.isAdmin || who.dealerId ? 150 : 20, 3600);
+  const to = String(data.to || own).trim().toLowerCase();
+  if (to !== own.toLowerCase() && !who.isAdmin) {
+    let allowed = false;
+    if (who.dealerId) {
+      const addresses = [...new Set([to, String(data.to).trim()])];
+      const found = await db.collection("bookings").where("userEmail", "in", addresses).limit(200).get();
+      allowed = found.docs.some((d) => d.data().dealerId === who.dealerId);
+    }
+    if (!allowed) throw new HttpsError("permission-denied", "You cannot email this address.");
+  }
   params.email = to;
   const result = await sendEmailOnce(params, GMAIL_APP_PASSWORD.value());
   if (!result.success) {
@@ -3303,4 +3312,4 @@ module.exports.sendSiteEmail = onCall({ secrets: [GMAIL_APP_PASSWORD] }, async (
     throw new HttpsError("internal", "The email could not be sent.");
   }
   return { sent: true };
-});
+});

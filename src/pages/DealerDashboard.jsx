@@ -20,7 +20,6 @@ import SosAttentionTray from "../components/sos/SosAttentionTray";
 import ColorSpots from "../components/ColorSpots";
 import { db } from "../firebase";
 import { uploadToCloudinary } from "../utils/uploadImage";
-import emailjs from "@emailjs/browser";
 import { useAuth } from "../context/AuthContext";
 import { sendApprovalEmail, sendRejectionEmail } from "../utils/emailService";
 
@@ -76,6 +75,7 @@ import NotificationFilters from "../components/dealer/notifications/Notification
 import ImageCarousel from "../components/dealer/ImageCarousel";
 import useMoney from "../hooks/useMoney";
 import { downloadBookingReceipt as downloadReceipt } from "../utils/receiptPdf";
+import { sendSiteMail } from "../utils/siteMail";
 
 // ─── Constants ────────────────────────────────────────────
 const CAR_TYPES = [
@@ -3701,16 +3701,10 @@ async function sendBookingEmail({
   actionType,
   reason,
 }) {
-  const SERVICE_ID = "service_crw994k",
-    RECEIPT_ID = "template_npbllll",
-    PUBLIC_KEY = "TJIFq6s5ghB-Qg91W";
   const isCancelled = actionType === "cancelled",
     isOnHold = actionType === "on_hold";
   try {
-    await emailjs.send(
-      SERVICE_ID,
-      RECEIPT_ID,
-      {
+    await sendSiteMail({
         email: to,
         email_subject: subject,
         header_color: isCancelled
@@ -3753,9 +3747,7 @@ async function sendBookingEmail({
         booking_id: bookingData.bookingId,
         currency: bookingData.currency || "USD",
         currency_symbol: bookingData.currencySymbol || "$",
-      },
-      PUBLIC_KEY,
-    );
+      });
   } catch (err) {
     console.error("Email send failed:", err);
   }
@@ -12911,4 +12903,4 @@ return (
         )}
     </div>
   );
-}
+}

@@ -15,7 +15,7 @@ import {
   getDocs,
   writeBatch,
 } from "firebase/firestore";
-import emailjs from "@emailjs/browser";
+import { sendSiteMail } from "./siteMail";
 
 // Notification Types for Dealers
 export const DEALER_NOTIFICATION_TYPES = {
@@ -164,25 +164,17 @@ export const createDealerNotification = async (dealerId, notificationType, data 
  * @param {object} notification - Notification data
  */
 export const sendDealerEmailNotification = async (dealerEmail, notification) => {
-  const SERVICE_ID = "service_crw994k";
-  const TEMPLATE_ID = "template_dealer_notification";
-  const PUBLIC_KEY = "TJIFq6s5ghB-Qg91W";
   
   try {
-    await emailjs.send(
-      SERVICE_ID,
-      TEMPLATE_ID,
-      {
-        to_email: dealerEmail,
-        to_name: dealerEmail.split("@")[0],
-        notification_title: notification.title,
-        notification_message: notification.message,
-        notification_type: notification.type,
-        action_url: notification.actionUrl,
-        current_year: new Date().getFullYear(),
-      },
-      PUBLIC_KEY
-    );
+    await sendSiteMail({
+      email: dealerEmail,
+      email_subject: notification.title,
+      header_color: "linear-gradient(135deg, #4a1d96 0%, #a855f7 100%)",
+      header_subtitle: "Dealer Notification",
+      email_icon: "🔔",
+      greeting: "Hi,",
+      admin_message: notification.message,
+    });
     return true;
   } catch (error) {
     console.error("Failed to send dealer email notification:", error);
@@ -419,4 +411,4 @@ export const triggerDealerNotification = {
       bookingId: booking.id,
     });
   },
-};
+};

@@ -1,8 +1,8 @@
 // src/utils/verificationUtils.js
 import { db } from "../firebase";
 import { doc, updateDoc, setDoc } from "firebase/firestore";
-import emailjs from "@emailjs/browser";
 import { uploadPrivateFile } from "./privateStorage";
+import { sendSiteMail } from "./siteMail";
 
 /**
  * Generate a unique verification code
@@ -19,20 +19,14 @@ export const generateVerificationCode = () => {
  * @param {string} name - Customer name
  */
 export const sendVerificationCode = async (email, code, name) => {
-  const SERVICE_ID = "service_crw994k";
-  const TEMPLATE_ID = "template_npbllll"; // ✅ Using your existing working template
-  const PUBLIC_KEY = "TJIFq6s5ghB-Qg91W";
   
   try {
-    await emailjs.send(
-      SERVICE_ID,
-      TEMPLATE_ID,
-      {
+    await sendSiteMail({
         email: email,
         email_subject: "🔐 Your QuickWheels Verification Code",
         greeting: `Hi ${name || "Customer"}!`,
         email_subtitle: "Identity Verification Required",
-        admin_message: `Your verification code is: <strong style="font-size: 24px; letter-spacing: 4px;">${code}</strong>\n\nThis code expires in 10 minutes.\n\n⚠️ Do not share this code with anyone. Our staff will never ask for this code.`,
+        admin_message: `Your verification code is: <strong style="font-size: 24px; letter-spacing: 4px;">${code}</strong>\n\nThis code expires in 10 minutes.\n\n⚠️ Give this code only to the dealer who is handing over your car. Do not share it with anyone else.`,
         admin_message_bg: "#f0f9ff",
         admin_message_border: "4px solid #4ce3f7",
         admin_message_padding: "20px 24px",
@@ -54,12 +48,10 @@ export const sendVerificationCode = async (email, code, name) => {
         addons_total: "",
         addons: "",
         addons_display: "none",
-        footer_message: "This code expires in 10 minutes. Do not share it with anyone.",
+        footer_message: "This code expires in 10 minutes. Give it only to your dealer at pickup.",
         booking_id: "",
         details_title: "",
-      },
-      PUBLIC_KEY
-    );
+      });
     return true;
   } catch (error) {
     console.error("Failed to send verification code:", error);
@@ -317,12 +309,10 @@ export const generateInvoiceHTML = (booking, inspection, extraCharges) => {
 // block instead, since that field is already proven to render arbitrary
 // HTML content correctly (the OTP email uses a <strong> tag in it today).
 export const sendInvoiceEmail = async (booking, extraCharges, depositRelease, remainingBalanceDue) => {
-  const SERVICE_ID = "service_crw994k";
-  const TEMPLATE_ID = "template_npbllll"; // Same real template as sendVerificationCode/sendBookingEmail
-  const PUBLIC_KEY = "TJIFq6s5ghB-Qg91W";
 
   const symbol = booking.currencySymbol || "$";
-  const finalTotal = (booking.total || 0) + (extraCharges?.total || 0);
+  // totalDisplayed is in the booking's own currency, like the extra charges (booking.total is the internal USD figure)
+  const finalTotal = Math.max(0, (booking.totalDisplayed ?? booking.total ?? 0) + (extraCharges?.total || 0) - (Number(extraCharges?.earlyReturnCredit) || 0));
 
   const lines = [
     ["Extra Mileage", extraCharges?.mileage],
@@ -338,7 +328,7 @@ export const sendInvoiceEmail = async (booking, extraCharges, depositRelease, re
   if (lines.length > 0) {
     chargesHTML += `<br/><strong>Extra Charges:</strong><br/>`;
     lines.forEach(([label, amt]) => {
-      chargesHTML += `&nbsp;&nbsp;${label}: ${symbol}${amt.toFixed(2)}<br/>`;
+      chargesHTML += `• ${label}: ${symbol}${amt.toFixed(2)}<br/>`;
     });
   }
   if (depositRelease) {
@@ -349,10 +339,7 @@ export const sendInvoiceEmail = async (booking, extraCharges, depositRelease, re
   }
 
   try {
-    await emailjs.send(
-      SERVICE_ID,
-      TEMPLATE_ID,
-      {
+    await sendSiteMail({
         email: booking.userEmail,
         email_subject: "🧾 Your QuickWheels Final Invoice",
         header_color: "linear-gradient(135deg,#064e3b,#22c55e)",
@@ -384,9 +371,7 @@ export const sendInvoiceEmail = async (booking, extraCharges, depositRelease, re
         booking_id: booking.bookingId,
         currency: booking.currency || "USD",
         currency_symbol: symbol,
-      },
-      PUBLIC_KEY
-    );
+      });
     return true;
   } catch (error) {
     console.error("Failed to send invoice email:", error);

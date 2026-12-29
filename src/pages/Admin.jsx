@@ -8,7 +8,6 @@ import {
 } from "firebase/firestore";
 import { db } from "../firebase";
 import { useAuth } from "../context/AuthContext";
-import emailjs from "@emailjs/browser";
 import { sendApprovalEmail, sendRejectionEmail, sendDealerApprovalEmail, sendDealerRejectionEmail, sendDealerSuspensionEmail } from "../utils/emailService";
 import { FLOW_STATUS_MAP, normalizeBookingStatus, hasOutstandingBalance, getFlowProgress } from "../utils/bookingFlow";
 import { playNotificationRing } from "../utils/notificationRing";
@@ -120,10 +119,8 @@ import AdminRoadsideRequests from "../components/admin/AdminRoadsideRequests";
 import { RESPONSIVE_CSS } from "../hooks/adminResponsivePatch";
 import useMoney from "../hooks/useMoney";
 import { downloadBookingReceipt as downloadReceipt } from "../utils/receiptPdf";
+import { sendSiteMail } from "../utils/siteMail";
 
-const EMAILJS_SERVICE_ID  = "service_crw994k";
-const EMAILJS_RECEIPT_ID  = "template_npbllll";
-const EMAILJS_PUBLIC_KEY  = "TJIFq6s5ghB-Qg91W";
 
 // ─── Helpers ─────────────────────────────────────────────
 function isUpcoming(b) {
@@ -1801,10 +1798,7 @@ async function handleDeleteDealer(dealer) {
   // zero notification). Pulled out here so both paths use one fixed,
   // currency-correct implementation instead of drifting apart again.
   async function sendAdminActionEmail({ booking, isCancel, subject, message }) {
-    await emailjs.send(
-      EMAILJS_SERVICE_ID,
-      EMAILJS_RECEIPT_ID,
-      {
+    await sendSiteMail({
         email: booking.userEmail,
         email_subject: subject,
         header_color: isCancel ? "linear-gradient(135deg,#7f0000,#ff4d4d)" : "linear-gradient(135deg,#7f4a00,#ffa500)",
@@ -1836,9 +1830,7 @@ async function handleDeleteDealer(dealer) {
         booking_id: booking.bookingId,
         currency: booking.currency || "USD",
         currency_symbol: booking.currencySymbol || "$",
-      },
-      EMAILJS_PUBLIC_KEY,
-    );
+      });
   }
 
   async function handleAdminAction() {
@@ -12150,4 +12142,4 @@ function TrendsSection({ bookings, cars, popularCars, popularLocations }) {
       )}
     </div>
   );
-}
+}
