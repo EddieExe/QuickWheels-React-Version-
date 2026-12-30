@@ -6,6 +6,7 @@ import { updateAssistanceStatus, cancelAssistanceRequest } from "../../../utils/
 import { ASSISTANCE_SERVICES, REQUEST_STATUS, STATUS_META } from "../../../utils/assistanceService";
 import SosDetailModal from "../../sos/SosDetailModal";
 import RoadsideRequestDetails from "../../assistance/RoadsideRequestDetails";
+import RoadsideChat from "../../assistance/RoadsideChat";
 import PhotoStrip from "../../assistance/PhotoStrip";
 import PhotoUpload from "../inspection/PhotoUpload";
 import { uploadAssistancePhotos } from "../../../utils/roadsidePhotos";
@@ -355,6 +356,9 @@ function StandardAssistanceDetailModal({ request: first, dealerId, onClose, onUp
               {error}
             </div>
           )}
+
+          {/* Chat while the request is open. A finished request shows it inside its details below. */}
+          {!["completed", "cancelled"].includes(request.status) && <RoadsideChat requestId={request.id} />}
 
           {/* Customer Info */}
           <div style={boxStyle}>
