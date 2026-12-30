@@ -2,6 +2,7 @@
 // Read-only "everything about this roadside request": used by the customer (past requests) and the admin.
 import { ASSISTANCE_SERVICES } from "../../utils/assistanceService";
 import PhotoStrip from "./PhotoStrip";
+import RoadsideChat from "./RoadsideChat";
 
 const C = {
   green: "#22c55e", red: "#ef4444", orange: "#f59e0b", cyan: "#4ce3f7",
@@ -64,6 +65,7 @@ export default function RoadsideRequestDetails({ request, dealerName }) {
 
   return (
     <div style={{ fontFamily: "Quicksand, sans-serif", color: C.text }}>
+      <RoadsideChat requestId={r.id} />
       <Box title="REQUEST">
         <Row label="Service" value={name} />
         <Row label="Status" value={String(r.status || "").replace("_", " ")} />

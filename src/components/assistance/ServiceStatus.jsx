@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import RoadsideChat from './RoadsideChat';
 import { STATUS_META } from '../../utils/assistanceService';
 import { etaLeft } from '../../utils/roadsideFlow';
 import { renderIcon } from '../../utils/iconRenderer';
@@ -109,6 +110,7 @@ export default function ServiceStatus({ request, onCancel, onDone, onAnswerOffer
 
   return (
     <div>
+      <RoadsideChat requestId={request?.id} />
       {/* Status header */}
       <div style={{
         padding: '20px',

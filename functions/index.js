@@ -3313,3 +3313,15 @@ module.exports.sendSiteEmail = onCall({ secrets: [GMAIL_APP_PASSWORD] }, async (
   }
   return { sent: true };
 });
+
+// ── Chat on a roadside request (see roadsideChat.js) ──
+module.exports.sendRoadsideMessage = onCall(async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "You must be signed in.");
+  const { sendRoadsideMessageCore } = require("./roadsideChat");
+  const who = await callerAuthority(request);
+  await enforceRateLimit(request.auth.uid, "roadside_chat", 120, 3600);
+  const data = request.data || {};
+  const result = await sendRoadsideMessageCore({ db, FieldValue, uid: request.auth.uid, who, requestId: data.requestId, text: data.text });
+  if (!result.ok) throw new HttpsError(result.code, result.message);
+  return { sent: true };
+});
