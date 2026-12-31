@@ -3306,6 +3306,15 @@ module.exports.sendSiteEmail = onCall({ secrets: [GMAIL_APP_PASSWORD] }, async (
     if (!allowed) throw new HttpsError("permission-denied", "You cannot email this address.");
   }
   params.email = to;
+  // A PDF attachment (the receipt): only a dealer or an admin may add one, and only a real, small PDF.
+  const file = data.attachment;
+  if (file && typeof file.data === "string" && (who.isAdmin || who.dealerId)) {
+    if (file.data.length > 2000000 || !Buffer.from(file.data.slice(0, 8), "base64").toString().startsWith("%PDF")) {
+      throw new HttpsError("invalid-argument", "The attachment must be a small PDF.");
+    }
+    const name = String(file.name || "Receipt").replace(/[^A-Za-z0-9._-]/g, "").replace(/^\.+/, "").replace(/\.pdf$/i, "").slice(0, 80) || "Receipt";
+    params.attachment = { filename: `${name}.pdf`, content: file.data, encoding: "base64", contentType: "application/pdf" };
+  }
   const result = await sendEmailOnce(params, GMAIL_APP_PASSWORD.value());
   if (!result.success) {
     console.error("sendSiteEmail failed:", data.kind, result.error);

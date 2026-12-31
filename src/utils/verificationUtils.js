@@ -308,7 +308,7 @@ export const generateInvoiceHTML = (booking, inspection, extraCharges) => {
 // successfully — building the itemized charges as an HTML admin_message
 // block instead, since that field is already proven to render arbitrary
 // HTML content correctly (the OTP email uses a <strong> tag in it today).
-export const sendInvoiceEmail = async (booking, extraCharges, depositRelease, remainingBalanceDue) => {
+export const sendInvoiceEmail = async (booking, extraCharges, depositRelease, remainingBalanceDue, attachment) => {
 
   const symbol = booking.currencySymbol || "$";
   // totalDisplayed is in the booking's own currency, like the extra charges (booking.total is the internal USD figure)
@@ -371,7 +371,7 @@ export const sendInvoiceEmail = async (booking, extraCharges, depositRelease, re
         booking_id: booking.bookingId,
         currency: booking.currency || "USD",
         currency_symbol: symbol,
-      });
+      }, attachment);
     return true;
   } catch (error) {
     console.error("Failed to send invoice email:", error);

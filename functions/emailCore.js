@@ -566,6 +566,7 @@ async function sendEmailOnce(templateParams, appPassword) {
       to: { name: "", address: to }, // one address only: a typed comma can never add more recipients
       subject: String(templateParams.email_subject || "QuickWheels"),
       html: renderLayout(LAYOUT_HTML, templateParams),
+      ...(templateParams.attachment ? { attachments: [templateParams.attachment] } : {}),
       text: [templateParams.email_subtitle, templateParams.admin_message, templateParams.booking_id && `Booking: ${templateParams.booking_id}`, link]
         .filter(Boolean).join("\n\n"),
     });
