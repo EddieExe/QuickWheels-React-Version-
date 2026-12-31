@@ -1,6 +1,7 @@
 // src/components/dealer/verification/ReturnVerificationModal.jsx
 import { useState } from "react";
 import { calculateDepositRelease, sendInvoiceEmail } from "../../../utils/verificationUtils";
+import { buildReceiptDoc } from "../../../utils/receiptPdf";
 import { getDepositPolicy } from "../../../config/extraChargePolicy";
 import { transitionBookingStatus } from "../../../utils/bookingStatus";
 import { finalizeLateReturnPenalty } from "../../../utils/paymentLedger";
@@ -70,37 +71,21 @@ export default function ReturnVerificationModal({ booking, returnInspection, onC
     setStep(extraCharges.total > 0 ? 2 : 3);
   };
 
+  // The invoice email (with the receipt PDF) is sent when the booking is closed: only then is the receipt final.
   const handleSendInvoice = async () => {
     setLoading(true);
     try {
-      // FIX: generateInvoiceHTML()'s output was previously passed into
-      // sendInvoiceEmail() as a template variable — EmailJS can't render a
-      // full raw HTML document that way. sendInvoiceEmail() now builds its
-      // own HTML-safe summary internally and sends via the real, working
-      // template directly — see the FIX comment in verificationUtils.js.
-      const sent = await sendInvoiceEmail(booking, extraCharges, depositRelease, remainingBalanceDue);
-
-      if (sent) {
-        setInvoiceSent(true);
-        // return_inspected → extra_charges: charges approved and invoiced,
-        // now awaiting settlement. Only advance from return_inspected so a
-        // resend on an already-invoiced booking doesn't fail validation.
-        if (normalizeBookingStatus(booking) === BOOKING_STATUS.RETURN_INSPECTED) {
-          const adv = await transitionBookingStatus(booking.id, BOOKING_STATUS.EXTRA_CHARGES, {
-            confirmedBy: "dealer",
-            reason: "Extra charges approved and invoiced",
-            additionalData: { invoiceSent: true, invoiceSentAt: new Date().toISOString() },
-          });
-          if (!adv.success) console.error("Could not advance to extra_charges:", adv.error);
-        }
-        alert("Invoice sent to customer email");
-        setStep(3);
-      } else {
-        alert("Failed to send invoice. Please try again.");
+      // return_inspected → extra_charges: charges approved, now awaiting settlement. Only advance from return_inspected.
+      if (normalizeBookingStatus(booking) === BOOKING_STATUS.RETURN_INSPECTED) {
+        const adv = await transitionBookingStatus(booking.id, BOOKING_STATUS.EXTRA_CHARGES, {
+          confirmedBy: "dealer",
+          reason: "Extra charges approved",
+          additionalData: {},
+        });
+        if (!adv.success) console.error("Could not advance to extra_charges:", adv.error);
       }
-    } catch (error) {
-      console.error("Error sending invoice:", error);
-      alert("Failed to send invoice");
+      setInvoiceSent(true);
+      setStep(3);
     } finally {
       setLoading(false);
     }
@@ -121,10 +106,7 @@ export default function ReturnVerificationModal({ booking, returnInspection, onC
       // Goes through transitionBookingStatus (not the raw updateBookingStatus)
       // so the booking's slot in /bookingAvailability is released on close —
       // the old direct write never did that.
-      const closeRes = await transitionBookingStatus(booking.id, BOOKING_STATUS.JOURNEY_COMPLETED, {
-        confirmedBy: "dealer",
-        reason: "Return verified and booking closed",
-        additionalData: {
+      const closedFields = {
         completedAt: new Date().toISOString(),
         // Mirrors pickupVerified from PickupVerificationModal. The return
         // buttons currently disappear because status leaves "active", but
@@ -152,11 +134,28 @@ export default function ReturnVerificationModal({ booking, returnInspection, onC
         // charges were paid from the deposit or separately (the deposit is not part of the price). booking.totalDisplayed is in the
         // booking's own currency, like the charges.
         finalAmount: Math.round(Math.max(0, (booking.totalDisplayed ?? booking.total ?? 0) + extraCharges.total - earlyCredit) * 100) / 100,
-        },
+      };
+      const closeRes = await transitionBookingStatus(booking.id, BOOKING_STATUS.JOURNEY_COMPLETED, {
+        confirmedBy: "dealer",
+        reason: "Return verified and booking closed",
+        additionalData: closedFields,
       });
       if (!closeRes.success) throw new Error(closeRes.error || "Could not close the booking");
 
       setDepositReleased(true);
+
+      // Email the final invoice with the same receipt PDF as the "Receipt" button. The booking is already closed, so a
+      // failed email must not look like a failed return.
+      try {
+        const finished = { ...booking, ...closedFields, status: "completed" };
+        const receipt = buildReceiptDoc(finished).output("datauristring").split(",")[1];
+        const sent = await sendInvoiceEmail(finished, extraCharges, depositRelease, remainingBalanceDue,
+          { name: `Receipt-${booking.bookingId || booking.id}.pdf`, data: receipt });
+        if (!sent) alert("The booking is closed, but the invoice email could not be sent.");
+      } catch (mailError) {
+        console.error("Invoice email failed:", mailError);
+        alert("The booking is closed, but the invoice email could not be sent.");
+      }
 
       // Make the penalties ledger match what the customer was actually billed
       // for lateness (extraCharges is in the booking's currency; the ledger is
@@ -419,7 +418,7 @@ export default function ReturnVerificationModal({ booking, returnInspection, onC
               <div style={{ fontSize: "64px", marginBottom: "20px" }}>📄</div>
               <h3 style={{ color: "#fff", marginBottom: "10px" }}>Generate Final Invoice</h3>
               <p style={{ color: T.textSec, marginBottom: "30px" }}>
-                An invoice with all charges will be sent to {booking.userEmail}
+                When you close the booking, the final invoice and receipt (PDF) are emailed to {booking.userEmail}
               </p>
 
               <button
@@ -437,7 +436,7 @@ export default function ReturnVerificationModal({ booking, returnInspection, onC
                   fontSize: "14px"
                 }}
               >
-                {loading ? "Sending..." : invoiceSent ? "✓ Invoice Sent" : "Send Invoice to Customer"}
+                {loading ? "Please wait..." : "Continue →"}
               </button>
 
               {invoiceSent && (
